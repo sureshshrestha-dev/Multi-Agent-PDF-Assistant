@@ -1,0 +1,26 @@
+[project]
+name = "multi-agent-pdf-assistant"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi[standard]>=0.162.5",
+    "langchain>=1.4.10",
+    "langchain-anthropic>=1.7.10",
+    "langchain-community>=0.4.2",
+    "langchain-google-genai>=4.4.3",
+    "langchain-ollama>=1.1.0",
+    "langchain-openai>=1.7.4",
+    "langchain-postgres>=0.0.19",
+    "langgraph>=1.2.24",
+    "pgvector>=0.3.6",
+    "psycopg[binary]>=3.3.9",
+    "pydantic-settings>=2.15.0",
+    "pypdf>=7.2.0",
+    "sqlalchemy>=2.0.58",
+]
+
+
+[tool.setuptools.packages.find]
+where = ["."]
