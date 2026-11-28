@@ -31,7 +31,7 @@ class Message(Base):
         String(64), ForeignKey("users.user_id"), nullable=False, index=True
     )
     msg_query: Mapped[str] = mapped_column(Text, nullable=False)
-    ai_response: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ai_response: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

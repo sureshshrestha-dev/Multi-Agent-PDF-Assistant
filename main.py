@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from core.db import engine, get_db, init_db
 from core.pgvector import get_vector_store
 from core.user import UserDetail, get_current_user
-from src.utils.pdf_parser import load_pdf_documents
+from src.agents.pdf_parser import load_pdf_documents
 
 # Import DB models so Base.metadata.create_all picks them up
 import src.models.db_models  # noqa: F401
@@ -41,38 +41,38 @@ def health(db: Session = Depends(get_db)):
     return {"status": "ok"}
 
 
-@app.post("/chat",
-    max_body_size=MAX_PDF_BYTES + BODY_OVERHEAD,
-    form_limits={"max_files": 1, "max_fields": 5, "max_part_size": 64 * 1024},
-)
-def chat(
-    query: Annotated[Optional[str], Form()] = None,
-    file: Annotated[Optional[UploadFile], File()] = None,
-    current_user: UserDetail = Depends(get_current_user),
-):
-    if not query and not file:
-        raise HTTPException(400, "file or query is missing")
-
-    chunks_stored = 0
-    if file:
-        file_name = file.filename or "upload.pdf"
-        try:
-            chunks = load_pdf_documents(file.file.read(), file_name)
-        except Exception:
-            raise HTTPException(400, "fail to read PDF.")
-        if not chunks:
-            raise HTTPException(400, "No text found in PDF.")
-
-        store = get_vector_store(current_user)
-        store.delete_file(file_name)
-        store.add_documents(chunks, file_name)
-        chunks_stored = len(chunks)
-
-    return {
-        "query": query,
-        "filename": file.filename if file else None,
-        "chunks_stored": chunks_stored
-    }
+# @app.post("/chat",
+#     max_body_size=MAX_PDF_BYTES + BODY_OVERHEAD,
+#     form_limits={"max_files": 1, "max_fields": 5, "max_part_size": 64 * 1024},
+# )
+# def chat(
+#     query: Annotated[Optional[str], Form()] = None,
+#     file: Annotated[Optional[UploadFile], File()] = None,
+#     current_user: UserDetail = Depends(get_current_user),
+# ):
+#     if not query and not file:
+#         raise HTTPException(400, "file or query is missing")
+#
+#     chunks_stored = 0
+#     if file:
+#         file_name = file.filename or "upload.pdf"
+#         try:
+#             chunks = load_pdf_documents(file.file.read(), file_name)
+#         except Exception:
+#             raise HTTPException(400, "fail to read PDF.")
+#         if not chunks:
+#             raise HTTPException(400, "No text found in PDF.")
+#
+#         store = get_vector_store(current_user)
+#         store.delete_file(file_name)
+#         store.add_documents(chunks, file_name)
+#         chunks_stored = len(chunks)
+#
+#     return {
+#         "query": query,
+#         "filename": file.filename if file else None,
+#         "chunks_stored": chunks_stored
+#     }
 
 
 @app.delete("/files/{file_name}")

@@ -8,8 +8,8 @@ from src.models.db_models import Message
 
 
 def save_message(db: Session, *, user_id: str, msg_query: str) -> Message:
-    """Insert a new user message (ai_response is NULL until the agent replies)."""
-    msg = Message(user_id=user_id, msg_query=msg_query)
+    """Insert a new user message (ai_response is empty string until the agent replies)."""
+    msg = Message(user_id=user_id, msg_query=msg_query, ai_response="")
     db.add(msg)
     db.commit()
     db.refresh(msg)
