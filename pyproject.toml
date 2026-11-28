@@ -14,6 +14,7 @@ dependencies = [
     "langchain-openai>=1.7.4",
     "langchain-postgres>=0.0.19",
     "langgraph>=1.2.24",
+    "minio>=7.2.20",
     "pgvector>=0.3.6",
     "psycopg[binary]>=3.3.9",
     "pydantic-settings>=2.15.0",
