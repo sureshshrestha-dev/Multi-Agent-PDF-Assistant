@@ -10,8 +10,11 @@ from core.pgvector import get_vector_store
 from core.user import UserDetail, get_current_user
 from src.utils.pdf_parser import load_pdf_documents
 
+# Import DB models so Base.metadata.create_all picks them up
+import src.models.db_models  # noqa: F401
+
 MAX_PDF_BYTES = 10 * 1024 * 1024
-BODY_OVERHEAD = 1 * 1024 * 1024 
+BODY_OVERHEAD = 1 * 1024 * 1024
 
 
 @asynccontextmanager
@@ -22,6 +25,11 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan, max_body_size=1 * 1024 * 1024)
+
+# Register chat router
+from src.chat.chat import router as chat_router  # noqa: E402
+
+app.include_router(chat_router)
 
 
 @app.get("/health")
