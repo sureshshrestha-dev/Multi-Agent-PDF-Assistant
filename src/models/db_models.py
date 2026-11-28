@@ -44,6 +44,7 @@ class UploadedFile(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     file_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    object_key: Mapped[str] = mapped_column(String(512), nullable=False)
     uploaded_by: Mapped[str] = mapped_column(
         String(64), ForeignKey("users.user_id"), nullable=False
     )
