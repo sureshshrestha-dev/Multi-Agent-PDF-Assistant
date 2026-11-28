@@ -28,9 +28,8 @@ class Message(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     user_id: Mapped[str] = mapped_column(
-        String(64), ForeignKey("users.user_id"), nullable=False
+        String(64), ForeignKey("users.user_id"), nullable=False, index=True
     )
-    conversation_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     msg_query: Mapped[str] = mapped_column(Text, nullable=False)
     ai_response: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
