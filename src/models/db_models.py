@@ -1,6 +1,6 @@
 """SQLAlchemy ORM models for users, messages, and uploaded files."""
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 from sqlalchemy import JSON, DateTime, ForeignKey, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship

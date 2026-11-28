@@ -1,16 +1,14 @@
 from __future__ import annotations
 
-import json
 import os
 from collections.abc import Sequence
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_postgres import PGVector
-
-from sqlalchemy import delete as sa_delete, text
+from sqlalchemy import delete as sa_delete
 
 from core.db import engine
 from core.user import UserDetail
@@ -69,12 +67,13 @@ class PGVectorStore:
         k: int = 4,
         filter: dict[str, Any] | None = None,
     ) -> list[Document]:
-        scoped_filter = {
-            "user_id": self.current_user.user_id,
-            "organization_name": self.current_user.organization_name,
-            **(filter or {}),
-        }
-        return self.store.similarity_search(query, k=k, filter=scoped_filter)
+        filters: list[dict[str, Any]] = [
+            {"user_id": self.current_user.user_id},
+            {"organization_name": self.current_user.organization_name},
+        ]
+        if filter:
+            filters.append(filter)
+        return self.store.similarity_search(query, k=k, filter={"$and": filters})
 
     def delete_file(self, file_name: str) -> int:
         with self.store._make_sync_session() as session:

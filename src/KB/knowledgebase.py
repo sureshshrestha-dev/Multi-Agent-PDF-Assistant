@@ -21,8 +21,12 @@ MAX_PDF_BYTES = 10 * 1024 * 1024
 
 def _timestamped_name(original_name: str) -> str:
     p = Path(original_name)
+    if p.name.startswith(".") and not p.suffix:
+        stem, suffix = "upload", p.name
+    else:
+        stem, suffix = p.stem or "upload", p.suffix or ".pdf"
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
-    return f"{p.stem}_{ts}{p.suffix or '.pdf'}"
+    return f"{stem}_{ts}{suffix}"
 
 
 def _get_or_404(db: Session, user: UserDetail, file_name: str) -> UploadedFile:
@@ -80,8 +84,14 @@ async def upload_file(
         except Exception:
             db.rollback()
             if embedded and store is not None:
-                store.delete_file(stored_name)
-            delete_object(new_key) 
+                try:
+                    store.delete_file(stored_name)
+                except Exception:
+                    pass
+            try:
+                delete_object(new_key)
+            except Exception:
+                pass
             raise
 
     await asyncio.to_thread(_save_to_storage_and_db)
