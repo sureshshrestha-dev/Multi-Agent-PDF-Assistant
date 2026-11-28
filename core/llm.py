@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import os
@@ -82,8 +83,8 @@ def _parse_response(response: Any, schema: Optional[Type[BaseModel]]) -> Any:
 
 def generate(
     system_instruction: str,
-    user_prompt: str,
     *,
+    user_prompt: str,
     schema: Optional[Type[BaseModel]] = None,
     tools: Optional[list[dict]] = None,
     tool_executor: Optional[dict[str, Any]] = None,
@@ -129,8 +130,8 @@ def generate(
 
 async def agenerate(
     system_instruction: str,
-    user_prompt: str,
     *,
+    user_prompt: str,
     schema: Optional[Type[BaseModel]] = None,
     tools: Optional[list[dict]] = None,
     tool_executor: Optional[dict[str, Any]] = None,
@@ -156,9 +157,10 @@ async def agenerate(
             fn = tool_executor.get(fc.name)
             if fn is None:
                 raise ValueError(f"Model called unknown tool: {fc.name}")
-            result = fn(**dict(fc.args))
-            if inspect.isawaitable(result):
-                result = await result
+            if inspect.iscoroutinefunction(fn):
+                result = await fn(**dict(fc.args))
+            else:
+                result = await asyncio.to_thread(fn, **dict(fc.args))
             contents.append(response.candidates[0].content)
             contents.append(
                 genai_types.Content(

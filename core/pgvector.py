@@ -43,9 +43,11 @@ class PGVectorStore:
         documents: Sequence[Document],
         file_name: str,
         ids: list[str] | None = None,
+        original_name: str | None = None,
     ) -> list[str]:
         payload = {
             "file_name": file_name,
+            "original_name": original_name or file_name,
             "user_id": self.current_user.user_id,
             "organization_name": self.current_user.organization_name,
             "uploaded_at": datetime.now(timezone.utc).isoformat(),

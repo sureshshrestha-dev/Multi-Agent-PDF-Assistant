@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, String, Text, func
+from sqlalchemy import JSON, DateTime, ForeignKey, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from core.db import Base
@@ -32,6 +32,7 @@ class Message(Base):
     )
     msg_query: Mapped[str] = mapped_column(Text, nullable=False)
     ai_response: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    agent_outputs: Mapped[list | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -44,6 +45,7 @@ class UploadedFile(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     file_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    original_name: Mapped[str] = mapped_column(String(256), nullable=False)
     object_key: Mapped[str] = mapped_column(String(512), nullable=False)
     uploaded_by: Mapped[str] = mapped_column(
         String(64), ForeignKey("users.user_id"), nullable=False

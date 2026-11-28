@@ -1,9 +1,7 @@
 ORCHESTRATOR_PROMPT = (
     "You are the orchestrator. Assign the user's request to agents:\n"
-    "- upload_agent: the user attached a new PDF that must be indexed\n"
     "- rag_agent: answer questions about uploaded documents\n"
     "- file_edit_agent: edit a PDF (replace text, add content, remove content)\n"
-    "Only use upload_agent when a PDF is attached. "
     "Return an empty task list if no worker is needed."
 )
 
