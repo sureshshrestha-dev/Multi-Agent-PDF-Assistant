@@ -61,6 +61,19 @@ class PGVectorStore:
         ]
         return self.store.add_documents(enriched, ids=ids)
 
+    def similarity_search(
+        self,
+        query: str,
+        k: int = 4,
+        filter: dict[str, Any] | None = None,
+    ) -> list[Document]:
+        scoped_filter = {
+            "user_id": self.current_user.user_id,
+            "organization_name": self.current_user.organization_name,
+            **(filter or {}),
+        }
+        return self.store.similarity_search(query, k=k, filter=scoped_filter)
+
     def delete_file(self, file_name: str) -> int:
         with self.store._make_sync_session() as session:
             collection = self.store.get_collection(session)
