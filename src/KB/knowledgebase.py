@@ -3,8 +3,9 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from core.db import get_db
@@ -12,7 +13,7 @@ from core.minio import delete_object, get_presigned_url, make_object_key, upload
 from core.pgvector import get_vector_store
 from core.user import UserDetail, get_current_user
 from src.agents.pdf_parser import load_pdf_documents
-from src.models.db_models import UploadedFile, User
+from src.models.db_models import Conversation, UploadedFile, User
 
 router = APIRouter(prefix="/files", tags=["Knowledge Base"])
 
@@ -43,9 +44,22 @@ def _get_or_404(db: Session, user: UserDetail, file_name: str) -> UploadedFile:
 @router.post("/upload")
 async def upload_file(
     file: UploadFile = File(...),
+    conversation_id: Annotated[Optional[str], Form()] = None,
     current_user: UserDetail = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    conv_id = conversation_id.strip() if conversation_id else None
+    if conv_id:
+        def _check_conv():
+            return (
+                db.query(Conversation)
+                .filter_by(id=conv_id, user_id=current_user.user_id)
+                .first()
+            )
+
+        if not await asyncio.to_thread(_check_conv):
+            raise HTTPException(404, f"Conversation '{conv_id}' not found.")
+
     original_name = file.filename or "upload.pdf"
     stored_name = _timestamped_name(original_name)
 
@@ -78,6 +92,7 @@ async def upload_file(
                     original_name=original_name,
                     object_key=new_key,
                     uploaded_by=current_user.user_id,
+                    conversation_id=conv_id,
                 )
             )
             db.commit()
@@ -98,22 +113,22 @@ async def upload_file(
     return {
         "file_name": stored_name,
         "original_name": original_name,
+        "conversation_id": conv_id,
         "chunks_stored": len(chunks),
     }
 
 
 @router.get("")
 async def list_files(
+    conversation_id: Optional[str] = None,
     current_user: UserDetail = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     def _query():
-        return (
-            db.query(UploadedFile)
-            .filter_by(uploaded_by=current_user.user_id)
-            .order_by(UploadedFile.uploaded_at.desc())
-            .all()
-        )
+        q = db.query(UploadedFile).filter_by(uploaded_by=current_user.user_id)
+        if conversation_id:
+            q = q.filter_by(conversation_id=conversation_id)
+        return q.order_by(UploadedFile.uploaded_at.desc()).all()
 
     rows = await asyncio.to_thread(_query)
     return {
@@ -122,6 +137,7 @@ async def list_files(
                 "id": r.id,
                 "file_name": r.file_name,
                 "original_name": r.original_name,
+                "conversation_id": r.conversation_id,
                 "uploaded_at": r.uploaded_at,
             }
             for r in rows

@@ -3,27 +3,81 @@ from __future__ import annotations
 import asyncio
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, Form, HTTPException
+from fastapi import APIRouter, Body, Depends, Form, HTTPException
 from langchain_core.messages import HumanMessage
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from core.db import get_db
 from core.user import UserDetail, get_current_user
 from src.agents.graph import graph
 from src.chat.chat_history import (
+    create_conversation,
+    delete_conversation,
+    get_conversation,
     get_message_history,
     get_recent_messages,
+    list_conversations,
     save_message,
 )
-from src.models.db_models import UploadedFile
+from src.models.db_models import Conversation, Message, UploadedFile
 
 router = APIRouter()
 
 
+class CreateConversationRequest(BaseModel):
+    title: Optional[str] = None
+
+
+def _serialize_conversation(conv: Conversation) -> dict:
+    return {
+        "id": conv.id,
+        "title": conv.title,
+        "created_at": conv.created_at,
+        "updated_at": conv.updated_at,
+    }
+
+
+def _serialize_message(m: Message) -> dict:
+    return {
+        "id": m.id,
+        "conversation_id": m.conversation_id,
+        "query": m.msg_query,
+        "response": m.ai_response,
+        "agent_outputs": m.agent_outputs or [],
+        "tool_calls": m.tool_calls or [],
+        "steps": [
+            {
+                "id": s.id,
+                "role": s.role,
+                "name": s.name,
+                "agent": s.agent,
+                "input": s.input_data,
+                "output": s.output_data,
+                "created_at": s.created_at,
+            }
+            for s in m.steps
+        ],
+        "created_at": m.created_at,
+    }
+
+
 def _load_chat_context(
-    db: Session, *, user_id: str, file_name: Optional[str]
-) -> tuple[Optional[str], list[dict[str, str]], list]:
-    """Fetch uploaded files list, validate optional target file, and load recent history."""
+    db: Session,
+    *,
+    user_id: str,
+    conversation_id: Optional[str],
+    file_name: Optional[str],
+) -> tuple[Optional[str], Optional[str], list[dict[str, str]], list]:
+    """Validate conversation/file scope and load conversation-scoped history."""
+    resolved_conv_id: Optional[str] = None
+    if conversation_id:
+        conv_id = conversation_id.strip()
+        conv = get_conversation(db, user_id=user_id, conversation_id=conv_id)
+        if not conv:
+            raise HTTPException(404, f"Conversation '{conv_id}' not found.")
+        resolved_conv_id = conv.id
+
     files = (
         db.query(UploadedFile)
         .filter_by(uploaded_by=user_id)
@@ -45,13 +99,89 @@ def _load_chat_context(
             raise HTTPException(404, f"File '{target}' not found.")
         resolved_file = match.file_name
 
-    past = get_recent_messages(db, user_id=user_id, limit=5)
-    return resolved_file, available_files, past
+    past = (
+        get_recent_messages(
+            db, user_id=user_id, conversation_id=resolved_conv_id, limit=5
+        )
+        if resolved_conv_id
+        else []
+    )
+    return resolved_conv_id, resolved_file, available_files, past
+
+
+@router.post("/conversations", status_code=201)
+async def create_conversation_route(
+    payload: Optional[CreateConversationRequest] = Body(default=None),
+    current_user: UserDetail = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    conv = await asyncio.to_thread(
+        create_conversation,
+        db,
+        current_user=current_user,
+        title=payload.title if payload else None,
+    )
+    return _serialize_conversation(conv)
+
+
+@router.get("/conversations")
+async def list_conversations_route(
+    limit: int = 50,
+    current_user: UserDetail = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    rows = await asyncio.to_thread(
+        list_conversations, db, user_id=current_user.user_id, limit=limit
+    )
+    return {"conversations": [_serialize_conversation(c) for c in rows]}
+
+
+@router.get("/conversations/{conversation_id}/messages")
+async def conversation_messages_route(
+    conversation_id: str,
+    limit: int = 50,
+    current_user: UserDetail = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    def _fetch():
+        conv = get_conversation(
+            db, user_id=current_user.user_id, conversation_id=conversation_id
+        )
+        if not conv:
+            raise HTTPException(404, f"Conversation '{conversation_id}' not found.")
+        msgs = get_message_history(
+            db, user_id=current_user.user_id, conversation_id=conversation_id, limit=limit
+        )
+        return conv, msgs
+
+    conv, rows = await asyncio.to_thread(_fetch)
+    return {
+        "conversation": _serialize_conversation(conv),
+        "messages": [_serialize_message(r) for r in rows],
+    }
+
+
+@router.delete("/conversations/{conversation_id}")
+async def delete_conversation_route(
+    conversation_id: str,
+    current_user: UserDetail = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    deleted = await asyncio.to_thread(
+        delete_conversation,
+        db,
+        user_id=current_user.user_id,
+        conversation_id=conversation_id,
+    )
+    if not deleted:
+        raise HTTPException(404, f"Conversation '{conversation_id}' not found.")
+    return {"deleted": True, "conversation_id": conversation_id}
 
 
 @router.post("/chat")
 async def chat(
     query: Annotated[str, Form()],
+    conversation_id: Annotated[Optional[str], Form()] = None,
     file_name: Annotated[Optional[str], Form()] = None,
     current_user: UserDetail = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -60,10 +190,11 @@ async def chat(
     if not user_query:
         raise HTTPException(400, "Provide a message.")
 
-    resolved_file, available_files, past = await asyncio.to_thread(
+    resolved_conv_id, resolved_file, available_files, past = await asyncio.to_thread(
         _load_chat_context,
         db,
         user_id=current_user.user_id,
+        conversation_id=conversation_id,
         file_name=file_name,
     )
 
@@ -84,40 +215,49 @@ async def chat(
         last_msg = result["messages"][-1]
         ai_text = last_msg.content if hasattr(last_msg, "content") else str(last_msg)
 
-    msg_row = await asyncio.to_thread(
-        save_message,
-        db,
-        current_user=current_user,
-        msg_query=user_query,
-        ai_response=ai_text,
-        agent_outputs=result.get("agent_outputs"),
-    )
+    def _persist() -> Message:
+        conv_id = resolved_conv_id
+        if not conv_id:
+            conv = create_conversation(
+                db, current_user=current_user, title=user_query[:80]
+            )
+            conv_id = conv.id
+        return save_message(
+            db,
+            current_user=current_user,
+            conversation_id=conv_id,
+            msg_query=user_query,
+            ai_response=ai_text,
+            agent_outputs=result.get("agent_outputs"),
+            tool_calls=result.get("tool_calls"),
+            steps=result.get("steps"),
+        )
 
-    return {
-        "id": msg_row.id,
-        "query": user_query,
-        "response": ai_text,
-    }
+    msg_row = await asyncio.to_thread(_persist)
+
+    return _serialize_message(msg_row)
 
 
 @router.get("/chat/history")
 async def chat_history(
+    conversation_id: Optional[str] = None,
     limit: int = 20,
     current_user: UserDetail = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    rows = await asyncio.to_thread(
-        get_message_history, db, user_id=current_user.user_id, limit=limit
-    )
-    return {
-        "messages": [
-            {
-                "id": r.id,
-                "query": r.msg_query,
-                "response": r.ai_response,
-                "agent_outputs": r.agent_outputs or [],
-                "created_at": r.created_at,
-            }
-            for r in rows
-        ]
-    }
+    def _fetch():
+        if conversation_id:
+            conv = get_conversation(
+                db, user_id=current_user.user_id, conversation_id=conversation_id
+            )
+            if not conv:
+                raise HTTPException(404, f"Conversation '{conversation_id}' not found.")
+        return get_message_history(
+            db,
+            user_id=current_user.user_id,
+            conversation_id=conversation_id,
+            limit=limit,
+        )
+
+    rows = await asyncio.to_thread(_fetch)
+    return {"messages": [_serialize_message(r) for r in rows]}
