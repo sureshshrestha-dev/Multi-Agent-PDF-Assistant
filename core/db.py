@@ -200,6 +200,22 @@ def _migrate_existing_tables(target: Engine) -> None:
                         "ON uploaded_files (conversation_id)"
                     )
                 )
+            if "status" not in file_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE uploaded_files ADD COLUMN status VARCHAR(32) NOT NULL DEFAULT 'ready'"
+                    )
+                )
+            if "chunks_stored" not in file_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE uploaded_files ADD COLUMN chunks_stored INTEGER NOT NULL DEFAULT 0"
+                    )
+                )
+            if "error_message" not in file_cols:
+                conn.execute(
+                    text("ALTER TABLE uploaded_files ADD COLUMN error_message TEXT")
+                )
 
 
 def init_db(bind_engine: Engine | None = None) -> None:

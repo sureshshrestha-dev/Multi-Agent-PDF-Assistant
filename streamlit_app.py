@@ -343,14 +343,18 @@ def _render_chat_page() -> None:
     except Exception as exc:
         _handle_api_error(exc, st, "Failed to load PDFs: ")
 
-    file_options = [None] + [f["file_name"] for f in files]
+    ready_files = [f for f in files if f.get("status", "ready") == "ready"]
+    pending_count = sum(
+        1 for f in files if f.get("status", "ready") in ("pending", "processing")
+    )
+    file_options = [None] + [f["file_name"] for f in ready_files]
     current_file = st.session_state.get("selected_file")
     if current_file not in file_options:
         current_file = None
         st.session_state["selected_file"] = None
 
     file_labels = {
-        f["file_name"]: f"{f['original_name']} ({f['file_name']})" for f in files
+        f["file_name"]: f"{f['original_name']} ({f['file_name']})" for f in ready_files
     }
     selected_file = scope_col.selectbox(
         "Target PDF",
@@ -367,6 +371,10 @@ def _render_chat_page() -> None:
     scope_label = selected_file or "All uploaded PDFs"
     conv_label = active_conv_id or "New conversation (created on first message)"
     st.caption(f"Conversation: `{conv_label}` | PDF scope: `{scope_label}`")
+    if pending_count:
+        st.info(
+            f"{pending_count} PDF(s) are still processing in the background and will appear in Target PDF once ready."
+        )
 
     messages: list[dict[str, Any]] = []
     if active_conv_id:
@@ -411,6 +419,120 @@ def _render_chat_page() -> None:
                     st.rerun()
                 except Exception as exc:
                     _handle_api_error(exc, st, "Chat failed: ")
+
+
+def _format_file_status(file_row: dict[str, Any]) -> str:
+    status = file_row.get("status", "ready")
+    if status == "pending":
+        return "⏳ Queued"
+    if status == "processing":
+        return "⚙️ Processing..."
+    if status == "failed":
+        return "❌ Failed"
+    chunks = file_row.get("chunks_stored") or 0
+    return f"✅ Ready ({chunks} chunks)" if chunks else "✅ Ready"
+
+
+def _render_files_table(
+    files: list[dict[str, Any]],
+    api_url: str,
+    token: Optional[str],
+) -> None:
+    if not files:
+        st.info("No PDFs uploaded yet.")
+        return
+
+    download_links = st.session_state.setdefault("download_links", {})
+    c_name, c_stored, c_status, c_conv, c_time, c_actions = st.columns(
+        [2.0, 2.2, 1.5, 1.1, 1.6, 2.7]
+    )
+    c_name.markdown("**Original Name**")
+    c_stored.markdown("**Stored File Name**")
+    c_status.markdown("**Status**")
+    c_conv.markdown("**Conversation**")
+    c_time.markdown("**Uploaded At**")
+    c_actions.markdown("**Actions**")
+    st.divider()
+
+    for f in files:
+        fname = f["file_name"]
+        conv_id = f.get("conversation_id")
+        status = f.get("status", "ready")
+        col1, col2, col_status, col3, col4, col5 = st.columns(
+            [2.0, 2.2, 1.5, 1.1, 1.6, 2.7]
+        )
+        col1.write(f["original_name"])
+        col2.code(fname, language=None)
+        col_status.write(_format_file_status(f))
+        if status == "failed" and f.get("error_message"):
+            col_status.caption(f["error_message"])
+        col3.write(conv_id[:8] if conv_id else "Global")
+        col4.write(str(f.get("uploaded_at", ""))[:19].replace("T", " "))
+
+        with col5:
+            b1, b2, b3 = st.columns(3)
+            if b1.button("Download", key=f"dl_{fname}", use_container_width=True):
+                try:
+                    dl = _api_request(
+                        "GET",
+                        f"/files/{fname}/download",
+                        api_url=api_url,
+                        token=token,
+                    )
+                    download_links[fname] = dl["download_url"]
+                except Exception as exc:
+                    _handle_api_error(exc, st)
+
+            if b2.button(
+                "Chat",
+                key=f"chat_{fname}",
+                disabled=status != "ready",
+                use_container_width=True,
+            ):
+                st.session_state["selected_file"] = fname
+                st.switch_page(st.session_state["_chat_page"])
+
+            if b3.button("Delete", key=f"del_{fname}", use_container_width=True):
+                try:
+                    _api_request(
+                        "DELETE",
+                        f"/files/{fname}",
+                        api_url=api_url,
+                        token=token,
+                    )
+                    download_links.pop(fname, None)
+                    if st.session_state.get("selected_file") == fname:
+                        st.session_state["selected_file"] = None
+                    st.rerun()
+                except Exception as exc:
+                    _handle_api_error(exc, st)
+
+            if fname in download_links:
+                st.link_button(
+                    "Open PDF",
+                    download_links[fname],
+                    use_container_width=True,
+                )
+
+
+@st.fragment(run_every=2)
+def _poll_files_fragment(api_url: str, token: Optional[str]) -> None:
+    files = st.session_state.pop("_initial_files", None)
+    if files is None:
+        try:
+            files = _api_request("GET", "/files", api_url=api_url, token=token).get(
+                "files", []
+            )
+        except Exception as exc:
+            _handle_api_error(exc, st, "Failed to load files: ")
+            return
+
+    _render_files_table(files, api_url, token)
+    still_active = any(
+        f.get("status", "ready") in ("pending", "processing") for f in files
+    )
+    if not still_active:
+        st.rerun(scope="app")
 
 
 def _render_files_page() -> None:
@@ -466,10 +588,16 @@ def _render_files_page() -> None:
                 },
             )
             st.session_state["uploader_nonce"] = uploader_nonce + 1
-            st.session_state["upload_notice"] = (
-                f"Uploaded {res['original_name']} as `{res['file_name']}` "
-                f"({res['chunks_stored']} chunks indexed)."
-            )
+            status = res.get("status", "pending")
+            if status == "ready":
+                st.session_state["upload_notice"] = (
+                    f"Uploaded {res['original_name']} as `{res['file_name']}` "
+                    f"({res.get('chunks_stored', 0)} chunks indexed)."
+                )
+            else:
+                st.session_state["upload_notice"] = (
+                    f"Queued {res['original_name']} as `{res['file_name']}` for background processing."
+                )
             st.rerun()
         except Exception as exc:
             _handle_api_error(exc, st)
@@ -491,67 +619,14 @@ def _render_files_page() -> None:
         _handle_api_error(exc, st, "Failed to load files: ")
         return
 
-    if not files:
-        st.info("No PDFs uploaded yet.")
-        return
-
-    download_links = st.session_state.setdefault("download_links", {})
-    c_name, c_stored, c_conv, c_time, c_actions = st.columns([2.2, 2.5, 1.3, 1.8, 2.7])
-    c_name.markdown("**Original Name**")
-    c_stored.markdown("**Stored File Name**")
-    c_conv.markdown("**Conversation**")
-    c_time.markdown("**Uploaded At**")
-    c_actions.markdown("**Actions**")
-    st.divider()
-
-    for f in files:
-        fname = f["file_name"]
-        conv_id = f.get("conversation_id")
-        col1, col2, col3, col4, col5 = st.columns([2.2, 2.5, 1.3, 1.8, 2.7])
-        col1.write(f["original_name"])
-        col2.code(fname, language=None)
-        col3.write(conv_id[:8] if conv_id else "Global")
-        col4.write(str(f.get("uploaded_at", ""))[:19].replace("T", " "))
-
-        with col5:
-            b1, b2, b3 = st.columns(3)
-            if b1.button("Download", key=f"dl_{fname}", use_container_width=True):
-                try:
-                    dl = _api_request(
-                        "GET",
-                        f"/files/{fname}/download",
-                        api_url=api_url,
-                        token=token,
-                    )
-                    download_links[fname] = dl["download_url"]
-                except Exception as exc:
-                    _handle_api_error(exc, st)
-
-            if b2.button("Chat", key=f"chat_{fname}", use_container_width=True):
-                st.session_state["selected_file"] = fname
-                st.switch_page(st.session_state["_chat_page"])
-
-            if b3.button("Delete", key=f"del_{fname}", use_container_width=True):
-                try:
-                    _api_request(
-                        "DELETE",
-                        f"/files/{fname}",
-                        api_url=api_url,
-                        token=token,
-                    )
-                    download_links.pop(fname, None)
-                    if st.session_state.get("selected_file") == fname:
-                        st.session_state["selected_file"] = None
-                    st.rerun()
-                except Exception as exc:
-                    _handle_api_error(exc, st)
-
-            if fname in download_links:
-                st.link_button(
-                    "Open PDF",
-                    download_links[fname],
-                    use_container_width=True,
-                )
+    has_active = any(
+        f.get("status", "ready") in ("pending", "processing") for f in files
+    )
+    if has_active:
+        st.session_state["_initial_files"] = files
+        _poll_files_fragment(api_url, token)
+    else:
+        _render_files_table(files, api_url, token)
 
 
 def main() -> None:

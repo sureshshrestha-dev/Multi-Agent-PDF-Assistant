@@ -85,7 +85,9 @@ def _load_chat_context(
         .all()
     )
     available_files = [
-        {"file_name": f.file_name, "original_name": f.original_name} for f in files
+        {"file_name": f.file_name, "original_name": f.original_name}
+        for f in files
+        if f.status == "ready"
     ]
 
     resolved_file: Optional[str] = None
@@ -97,6 +99,14 @@ def _load_chat_context(
         )
         if not match:
             raise HTTPException(404, f"File '{target}' not found.")
+        if match.status in ("pending", "processing"):
+            raise HTTPException(
+                409,
+                f"File '{target}' is still processing; please wait until it is ready.",
+            )
+        if match.status == "failed":
+            detail = match.error_message or "unknown error"
+            raise HTTPException(400, f"File '{target}' failed processing: {detail}")
         resolved_file = match.file_name
 
     past = (

@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated, Callable, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
+from sqlalchemy.orm import Session, sessionmaker
 
 from core.db import get_db
 from core.minio import delete_object, get_presigned_url, make_object_key, upload_bytes
@@ -17,6 +18,7 @@ from src.models.db_models import Conversation, UploadedFile
 
 router = APIRouter(prefix="/files", tags=["Knowledge Base"])
 
+logger = logging.getLogger(__name__)
 MAX_PDF_BYTES = 10 * 1024 * 1024
 
 
@@ -41,8 +43,83 @@ def _get_or_404(db: Session, user: UserDetail, file_name: str) -> UploadedFile:
     return record
 
 
-@router.post("/upload")
+def _serialize_file(record: UploadedFile) -> dict:
+    return {
+        "id": record.id,
+        "file_name": record.file_name,
+        "original_name": record.original_name,
+        "conversation_id": record.conversation_id,
+        "status": record.status,
+        "chunks_stored": record.chunks_stored,
+        "error_message": record.error_message,
+        "uploaded_at": record.uploaded_at,
+    }
+
+
+def _make_session_factory(db: Session) -> Callable[[], Session]:
+    return sessionmaker(bind=db.get_bind(), autoflush=False, expire_on_commit=False)
+
+
+def process_pdf_background(
+    session_factory: Callable[[], Session],
+    *,
+    file_id: int,
+    data: bytes,
+    stored_name: str,
+    original_name: str,
+    current_user: UserDetail,
+) -> None:
+    """Parse, redact PII, chunk, and embed an uploaded PDF in the background."""
+    with session_factory() as db:
+        record = db.get(UploadedFile, file_id)
+        if not record:
+            return
+        record.status = "processing"
+        record.error_message = None
+        db.commit()
+
+    store = None
+    embedded = False
+    try:
+        chunks = load_pdf_documents(data, stored_name)
+        if not chunks:
+            raise ValueError("No text found in PDF.")
+
+        store = get_vector_store(current_user)
+        store.add_documents(chunks, stored_name, original_name=original_name)
+        embedded = True
+
+        with session_factory() as db:
+            record = db.get(UploadedFile, file_id)
+            if not record:
+                try:
+                    store.delete_file(stored_name)
+                except Exception:
+                    pass
+                return
+            record.status = "ready"
+            record.chunks_stored = len(chunks)
+            record.error_message = None
+            db.commit()
+    except Exception as exc:
+        logger.exception("Background PDF processing failed for %s", stored_name)
+        if embedded and store is not None:
+            try:
+                store.delete_file(stored_name)
+            except Exception:
+                pass
+        with session_factory() as db:
+            record = db.get(UploadedFile, file_id)
+            if record is not None:
+                record.status = "failed"
+                record.chunks_stored = 0
+                record.error_message = str(exc)[:500]
+                db.commit()
+
+
+@router.post("/upload", status_code=202)
 async def upload_file(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     conversation_id: Annotated[Optional[str], Form()] = None,
     current_user: UserDetail = Depends(get_current_user),
@@ -64,57 +141,49 @@ async def upload_file(
     stored_name = _timestamped_name(original_name)
 
     data = await file.read()
+    if not data:
+        raise HTTPException(400, "Empty file.")
     if len(data) > MAX_PDF_BYTES:
         raise HTTPException(413, "pdf upto only 10mb allowed")
 
-    try:
-        chunks = await asyncio.to_thread(load_pdf_documents, data, stored_name)
-    except Exception:
-        raise HTTPException(400, "Failed to read PDF.")
-    if not chunks:
-        raise HTTPException(400, "No text found in PDF.")
-
-    def _save_to_storage_and_db() -> None:
+    def _enqueue_record() -> UploadedFile:
         new_key = make_object_key(current_user.user_id, stored_name)
-
         upload_bytes(data, new_key)
-        store = None
-        embedded = False
+        record = UploadedFile(
+            file_name=stored_name,
+            original_name=original_name,
+            object_key=new_key,
+            uploaded_by=current_user.user_id,
+            conversation_id=conv_id,
+            status="pending",
+            chunks_stored=0,
+            error_message=None,
+        )
         try:
-            store = get_vector_store(current_user)
-            store.add_documents(chunks, stored_name, original_name=original_name)
-            embedded = True
-
-            db.add(
-                UploadedFile(
-                    file_name=stored_name,
-                    original_name=original_name,
-                    object_key=new_key,
-                    uploaded_by=current_user.user_id,
-                    conversation_id=conv_id,
-                )
-            )
+            db.add(record)
             db.commit()
+            db.refresh(record)
         except Exception:
             db.rollback()
-            if embedded and store is not None:
-                try:
-                    store.delete_file(stored_name)
-                except Exception:
-                    pass
             try:
                 delete_object(new_key)
             except Exception:
                 pass
             raise
+        return record
 
-    await asyncio.to_thread(_save_to_storage_and_db)
-    return {
-        "file_name": stored_name,
-        "original_name": original_name,
-        "conversation_id": conv_id,
-        "chunks_stored": len(chunks),
-    }
+    record = await asyncio.to_thread(_enqueue_record)
+    session_factory = _make_session_factory(db)
+    background_tasks.add_task(
+        process_pdf_background,
+        session_factory,
+        file_id=record.id,
+        data=data,
+        stored_name=stored_name,
+        original_name=original_name,
+        current_user=current_user,
+    )
+    return _serialize_file(record)
 
 
 @router.get("")
@@ -130,18 +199,17 @@ async def list_files(
         return q.order_by(UploadedFile.uploaded_at.desc()).all()
 
     rows = await asyncio.to_thread(_query)
-    return {
-        "files": [
-            {
-                "id": r.id,
-                "file_name": r.file_name,
-                "original_name": r.original_name,
-                "conversation_id": r.conversation_id,
-                "uploaded_at": r.uploaded_at,
-            }
-            for r in rows
-        ]
-    }
+    return {"files": [_serialize_file(r) for r in rows]}
+
+
+@router.get("/{file_name}/status")
+async def file_status(
+    file_name: str,
+    current_user: UserDetail = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    record = await asyncio.to_thread(_get_or_404, db, current_user, file_name)
+    return _serialize_file(record)
 
 
 @router.get("/{file_name}/download")
