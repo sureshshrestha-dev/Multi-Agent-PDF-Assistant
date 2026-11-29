@@ -6,7 +6,6 @@ import base64
 import hashlib
 import hmac
 import json
-import logging
 import os
 import time
 from typing import Any
@@ -24,11 +23,8 @@ from src.models.db_models import User
 
 load_dotenv()
 
-logger = logging.getLogger(__name__)
 bearer = HTTPBearer()
 _password_hasher = PasswordHasher()
-_DEFAULT_DEV_SECRET = "dev-insecure-jwt-secret-set-JWT_SECRET_KEY-in-env"
-_warned_default_secret = False
 
 JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "1440"))
 
@@ -41,13 +37,9 @@ class UserDetail(BaseModel):
 
 
 def _jwt_secret() -> bytes:
-    global _warned_default_secret
     secret = os.getenv("JWT_SECRET_KEY", "").strip()
     if not secret:
-        if not _warned_default_secret:
-            logger.warning("JWT_SECRET_KEY not set in environment; using development fallback secret.")
-            _warned_default_secret = True
-        secret = _DEFAULT_DEV_SECRET
+        raise RuntimeError("JWT_SECRET_KEY must be set in .env or environment.")
     return secret.encode("utf-8")
 
 

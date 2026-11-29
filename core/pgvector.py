@@ -58,6 +58,7 @@ class PGVectorStore:
             "user_id": self.current_user.user_id,
             "organization_name": self.current_user.organization_name,
             "uploaded_at": datetime.now(timezone.utc).isoformat(),
+            "is_latest": True,
         }
 
         enriched = [
@@ -79,6 +80,7 @@ class PGVectorStore:
         filters: list[dict[str, Any]] = [
             {"user_id": self.current_user.user_id},
             {"organization_name": self.current_user.organization_name},
+            {"$or": [{"is_latest": True}, {"is_latest": {"$exists": False}}]},
         ]
         if filter:
             filters.append(filter)
@@ -106,8 +108,34 @@ class PGVectorStore:
             session.commit()
             return result.rowcount or 0
 
+    def mark_outdated(self, file_name: str) -> int:
+        """Mark all vector chunks for `file_name` as outdated (`is_latest=False`)."""
+        with self.store._make_sync_session() as session:
+            collection = self.store.get_collection(session)
+            if not collection:
+                return 0
+
+            filter_clause = self.store._create_filter_clause(
+                {
+                    "file_name": file_name,
+                    "user_id": self.current_user.user_id,
+                    "organization_name": self.current_user.organization_name,
+                }
+            )
+            stmt = (
+                sa_select(self.store.EmbeddingStore)
+                .where(self.store.EmbeddingStore.collection_id == collection.uuid)
+                .where(filter_clause)
+            )
+            rows = session.execute(stmt).scalars().all()
+            for row in rows:
+                row.cmetadata = {**(row.cmetadata or {}), "is_latest": False}
+            if rows:
+                session.commit()
+            return len(rows)
+
     def list_embedded_files(self) -> set[str]:
-        """Return distinct file_name values stored in PGVector for the current user."""
+        """Return distinct latest file_name values stored in PGVector for the current user."""
         with self.store._make_sync_session() as session:
             collection = self.store.get_collection(session)
             if not collection:
@@ -128,7 +156,9 @@ class PGVectorStore:
             return {
                 meta["file_name"]
                 for meta in rows
-                if isinstance(meta, dict) and meta.get("file_name")
+                if isinstance(meta, dict)
+                and meta.get("file_name")
+                and meta.get("is_latest", True) is not False
             }
 
 

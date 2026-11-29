@@ -391,11 +391,39 @@ _HTML_ANCHOR_RE = re.compile(
     r"""<a\s+[^>]*href=(["'])(.*?)\1[^>]*>(.*?)</a>""",
     re.IGNORECASE | re.DOTALL,
 )
+_PRESIGNED_URL_RE = re.compile(r"https?://[^\s)>\"']+\?[^\s)>\"']*X-Amz-Signature=[^\s)>\"']+")
 
 
-def _format_assistant_markdown(text: str) -> str:
-    """Convert any raw HTML anchor tags from LLM output into clickable Markdown links."""
-    return _HTML_ANCHOR_RE.sub(lambda m: f"[{(m.group(3) or 'Download').strip()}]({m.group(2).strip()})", text)
+def _extract_tool_download_urls(msg: dict[str, Any]) -> dict[str, str]:
+    """Map presigned base path -> exact unmangled presigned URL from tool_calls."""
+    exact: dict[str, str] = {}
+    for tc in msg.get("tool_calls") or []:
+        res = tc.get("result")
+        if isinstance(res, str):
+            for match in _PRESIGNED_URL_RE.findall(res):
+                exact[match.split("?", 1)[0]] = match
+        elif isinstance(res, list):
+            for item in res:
+                if isinstance(item, dict) and isinstance(item.get("download_url"), str):
+                    url = item["download_url"]
+                    exact[url.split("?", 1)[0]] = url
+    return exact
+
+
+def _format_assistant_markdown(
+    text: str, exact_urls: Optional[dict[str, str]] = None
+) -> str:
+    """Convert raw HTML anchors to Markdown links and repair any LLM-mangled presigned URLs."""
+    formatted = _HTML_ANCHOR_RE.sub(
+        lambda m: f"[{(m.group(3) or 'Download').strip()}]({m.group(2).strip()})",
+        text,
+    )
+    if exact_urls:
+        formatted = _PRESIGNED_URL_RE.sub(
+            lambda m: exact_urls.get(m.group(0).split("?", 1)[0], m.group(0)),
+            formatted,
+        )
+    return formatted
 
 
 def _render_chat_messages(messages: list[dict[str, Any]]) -> None:
@@ -405,7 +433,8 @@ def _render_chat_messages(messages: list[dict[str, Any]]) -> None:
         with st.chat_message("assistant"):
             reply_text = (msg.get("response") or "").strip()
             if reply_text:
-                st.markdown(_format_assistant_markdown(msg["response"]))
+                exact_urls = _extract_tool_download_urls(msg)
+                st.markdown(_format_assistant_markdown(msg["response"], exact_urls))
                 _render_citations(msg)
                 _render_trace(msg)
             else:

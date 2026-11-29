@@ -10,6 +10,8 @@ load_dotenv()
 
 BUCKET = os.getenv("MINIO_BUCKET", "pdf-documents")
 _ENDPOINT = os.getenv("MINIO_ENDPOINT", "localhost:9000")
+_PUBLIC_ENDPOINT = os.getenv("MINIO_PUBLIC_ENDPOINT", _ENDPOINT)
+_REGION = os.getenv("MINIO_REGION", "us-east-1")
 
 
 @lru_cache
@@ -19,6 +21,17 @@ def _client() -> Minio:
         access_key=os.getenv("MINIO_ACCESS_KEY", "minioadmin"),
         secret_key=os.getenv("MINIO_SECRET_KEY", "minioadmin"),
         secure=False,
+    )
+
+
+@lru_cache
+def _presign_client() -> Minio:
+    return Minio(
+        _PUBLIC_ENDPOINT,
+        access_key=os.getenv("MINIO_ACCESS_KEY", "minioadmin"),
+        secret_key=os.getenv("MINIO_SECRET_KEY", "minioadmin"),
+        secure=False,
+        region=_REGION,
     )
 
 
@@ -55,7 +68,7 @@ def download_bytes(key: str) -> bytes:
 
 
 def get_presigned_url(key: str, expires_in: int = 3600) -> str:
-    return _client().presigned_get_object(
+    return _presign_client().presigned_get_object(
         BUCKET,
         key,
         expires=timedelta(seconds=expires_in),

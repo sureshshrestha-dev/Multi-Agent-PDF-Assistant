@@ -193,6 +193,45 @@ def _next_edited_names(
     return new_name, new_original_name
 
 
+def _resolve_latest_version(
+    db, user_id: str, target_name: str
+) -> tuple[UploadedFile, list[str]]:
+    """Find the latest version in the matched file's family and all prior file_names."""
+    matched = (
+        db.query(UploadedFile)
+        .filter(
+            UploadedFile.uploaded_by == user_id,
+            or_(
+                UploadedFile.file_name == target_name,
+                UploadedFile.original_name == target_name,
+            ),
+        )
+        .order_by(UploadedFile.uploaded_at.desc(), UploadedFile.id.desc())
+        .first()
+    )
+    if not matched:
+        raise ValueError(f"File '{target_name}' not found.")
+
+    p = Path(matched.file_name)
+    base_stem = _VERSION_TS_SUFFIX_RE.sub("", p.stem or "document")
+    suffix = p.suffix or ".pdf"
+    family = (
+        db.query(UploadedFile)
+        .filter(
+            UploadedFile.uploaded_by == user_id,
+            or_(
+                UploadedFile.file_name == f"{base_stem}{suffix}",
+                UploadedFile.file_name.like(f"{base_stem}_v%{suffix}"),
+            ),
+        )
+        .order_by(UploadedFile.uploaded_at.desc(), UploadedFile.id.desc())
+        .all()
+    )
+    latest = family[0] if family else matched
+    prior_names = [row.file_name for row in family] or [matched.file_name]
+    return latest, prior_names
+
+
 def edit_pdf(
     action: str,
     pdf_name: Optional[str] = None,
@@ -212,20 +251,9 @@ def edit_pdf(
         raise ValueError("Tell me which PDF file to edit.")
 
     with SessionLocal() as db:
-        original = (
-            db.query(UploadedFile)
-            .filter(
-                UploadedFile.uploaded_by == current_user.user_id,
-                or_(
-                    UploadedFile.file_name == target_name,
-                    UploadedFile.original_name == target_name,
-                ),
-            )
-            .order_by(UploadedFile.uploaded_at.desc(), UploadedFile.id.desc())
-            .first()
+        original, prior_file_names = _resolve_latest_version(
+            db, current_user.user_id, target_name
         )
-        if not original:
-            raise ValueError(f"File '{target_name}' not found.")
 
         edited, summary = apply_edit(
             download_bytes(original.object_key),
@@ -251,6 +279,8 @@ def edit_pdf(
                 store.add_documents(chunks, new_name, original_name=new_original_name)
                 embedded = True
                 chunks_stored = len(chunks)
+                for old_name in prior_file_names:
+                    store.mark_outdated(old_name)
 
             db.add(
                 UploadedFile(
