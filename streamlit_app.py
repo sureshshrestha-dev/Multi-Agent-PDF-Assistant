@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 from typing import Any, Optional
+from urllib.parse import unquote
 
 import httpx
 import streamlit as st
@@ -391,7 +392,9 @@ _HTML_ANCHOR_RE = re.compile(
     r"""<a\s+[^>]*href=(["'])(.*?)\1[^>]*>(.*?)</a>""",
     re.IGNORECASE | re.DOTALL,
 )
-_PRESIGNED_URL_RE = re.compile(r"https?://[^\s)>\"']+\?[^\s)>\"']*X-Amz-Signature=[^\s)>\"']+")
+_PRESIGNED_URL_RE = re.compile(
+    r"https?://[^\n)>\"']+\?[^\s)>\"']*X-Amz-Signature=[^\s)>\"']+"
+)
 
 
 def _extract_tool_download_urls(msg: dict[str, Any]) -> dict[str, str]:
@@ -420,7 +423,9 @@ def _format_assistant_markdown(
     )
     if exact_urls:
         formatted = _PRESIGNED_URL_RE.sub(
-            lambda m: exact_urls.get(m.group(0).split("?", 1)[0], m.group(0)),
+            lambda m: exact_urls.get(
+                m.group(0).split("?", 1)[0].replace(" ", "%20"), m.group(0)
+            ),
             formatted,
         )
     return formatted
@@ -435,6 +440,9 @@ def _render_chat_messages(messages: list[dict[str, Any]]) -> None:
             if reply_text:
                 exact_urls = _extract_tool_download_urls(msg)
                 st.markdown(_format_assistant_markdown(msg["response"], exact_urls))
+                for url in exact_urls.values():
+                    fname = unquote(url.split("?", 1)[0].rsplit("/", 1)[-1])
+                    st.link_button(f"Download {fname}", url)
                 _render_citations(msg)
                 _render_trace(msg)
             else:
