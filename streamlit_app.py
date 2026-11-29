@@ -88,6 +88,69 @@ def _render_step_payload(label: str, value: Any) -> None:
         st.write(value)
 
 
+def _extract_citations(msg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Collect unique retrieved PDF chunks from search_database tool calls/steps."""
+    raw_results: list[dict[str, Any]] = []
+    for tc in msg.get("tool_calls") or []:
+        if tc.get("tool") == "search_database" and isinstance(tc.get("result"), list):
+            raw_results.extend(item for item in tc["result"] if isinstance(item, dict))
+
+    if not raw_results:
+        for step in msg.get("steps") or []:
+            if (
+                step.get("role") == "tool"
+                and step.get("name") == "search_database"
+                and isinstance(step.get("output"), list)
+            ):
+                raw_results.extend(
+                    item for item in step["output"] if isinstance(item, dict)
+                )
+
+    citations: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for item in raw_results:
+        file_name = str(item.get("file_name") or item.get("original_name") or "unknown")
+        original_name = str(item.get("original_name") or file_name)
+        page = str(item.get("page", "?"))
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        key = (file_name, page, text)
+        if key in seen:
+            continue
+        seen.add(key)
+        citations.append(
+            {
+                "file_name": file_name,
+                "original_name": original_name,
+                "page": page,
+                "text": text,
+            }
+        )
+    return citations
+
+
+def _render_citations(msg: dict[str, Any]) -> None:
+    """Render an (i) citation popover below the answer showing source PDFs and chunks."""
+    citations = _extract_citations(msg)
+    if not citations:
+        return
+
+    unique_pdfs = list(dict.fromkeys(c["original_name"] for c in citations))
+    label = (
+        f"Sources ({len(citations)}) · {', '.join(unique_pdfs[:2])}"
+        + ("…" if len(unique_pdfs) > 2 else "")
+    )
+    with st.popover(label, icon=":material/info:"):
+        for idx, c in enumerate(citations, start=1):
+            st.markdown(f"**[{idx}] {c['original_name']} — Page {c['page']}**")
+            if c["file_name"] != c["original_name"]:
+                st.caption(f"Stored file: `{c['file_name']}`")
+            st.text(c["text"])
+            if idx < len(citations):
+                st.divider()
+
+
 def _render_trace(msg: dict[str, Any]) -> None:
     """Render supervisor, worker-agent, and tool execution trace for one turn."""
     steps = msg.get("steps") or []
@@ -331,6 +394,7 @@ def _render_chat_messages(messages: list[dict[str, Any]]) -> None:
             reply_text = (msg.get("response") or "").strip()
             if reply_text:
                 st.write(msg["response"])
+                _render_citations(msg)
                 _render_trace(msg)
             else:
                 st.info("⏳ Agents are working...")

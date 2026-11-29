@@ -131,9 +131,12 @@ def apply_edit(
                     page.apply_redactions()
                 count += len(rects)
             if not count:
-                raise ValueError(
-                    f"Couldn't find '{find}' (scanned PDFs have no searchable text)."
-                )
+                has_text = any(page.get_text().strip() for page in target_pages)
+                if not has_text:
+                    raise ValueError(
+                        f"Couldn't find '{find}' because the targeted page(s) have no searchable text (likely a scanned PDF)."
+                    )
+                raise ValueError(f"Couldn't find '{find}' in the PDF text.")
             verb = "Replaced" if operation == "replace_text" else "Removed"
             summary = f"{verb} {count} occurrence(s) of '{find}'."
 
