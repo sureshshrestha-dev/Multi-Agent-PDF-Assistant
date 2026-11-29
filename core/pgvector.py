@@ -13,6 +13,7 @@ from langchain_postgres import PGVector
 from sqlalchemy import delete as sa_delete
 
 from core.db import engine
+from core.pii import mask_pii, should_mask_pii
 from core.user import UserDetail
 
 DEFAULT_COLLECTION_NAME = "pdf_documents"
@@ -48,7 +49,9 @@ class PGVectorStore:
         file_name: str,
         ids: list[str] | None = None,
         original_name: str | None = None,
+        redact_pii: bool | None = None,
     ) -> list[str]:
+        should_redact = should_mask_pii() if redact_pii is None else redact_pii
         payload = {
             "file_name": file_name,
             "original_name": original_name or file_name,
@@ -60,7 +63,7 @@ class PGVectorStore:
         enriched = [
             Document(
                 id=doc.id,
-                page_content=doc.page_content,
+                page_content=mask_pii(doc.page_content) if should_redact else doc.page_content,
                 metadata={**(doc.metadata or {}), **payload},
             )
             for doc in documents
