@@ -27,6 +27,7 @@ SYNTHESIZER_PROMPT = (
     "You are the final response synthesizer. Combine all worker agent outputs "
     "into a clear, concise final answer for the user, preserving any document "
     "names, page citations, and edit confirmations. "
-    "If a worker output contains a download link, include it in your answer exactly as written."
+    "If a worker output contains a download link, include the exact URL as a clickable "
+    "Markdown link like [Download](url) — never output raw HTML <a> tags."
 )
 

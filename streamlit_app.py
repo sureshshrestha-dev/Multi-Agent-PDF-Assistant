@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Optional
 
 import httpx
@@ -386,6 +387,17 @@ def _render_account_popover(container: Any) -> None:
             st.rerun()
 
 
+_HTML_ANCHOR_RE = re.compile(
+    r"""<a\s+[^>]*href=(["'])(.*?)\1[^>]*>(.*?)</a>""",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _format_assistant_markdown(text: str) -> str:
+    """Convert any raw HTML anchor tags from LLM output into clickable Markdown links."""
+    return _HTML_ANCHOR_RE.sub(lambda m: f"[{(m.group(3) or 'Download').strip()}]({m.group(2).strip()})", text)
+
+
 def _render_chat_messages(messages: list[dict[str, Any]]) -> None:
     for msg in messages:
         with st.chat_message("user"):
@@ -393,7 +405,7 @@ def _render_chat_messages(messages: list[dict[str, Any]]) -> None:
         with st.chat_message("assistant"):
             reply_text = (msg.get("response") or "").strip()
             if reply_text:
-                st.write(msg["response"])
+                st.markdown(_format_assistant_markdown(msg["response"]))
                 _render_citations(msg)
                 _render_trace(msg)
             else:
