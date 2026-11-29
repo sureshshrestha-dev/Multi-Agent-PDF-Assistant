@@ -13,7 +13,7 @@ from core.minio import delete_object, get_presigned_url, make_object_key, upload
 from core.pgvector import get_vector_store
 from core.user import UserDetail, get_current_user
 from src.agents.pdf_parser import load_pdf_documents
-from src.models.db_models import Conversation, UploadedFile, User
+from src.models.db_models import Conversation, UploadedFile
 
 router = APIRouter(prefix="/files", tags=["Knowledge Base"])
 
@@ -75,7 +75,6 @@ async def upload_file(
         raise HTTPException(400, "No text found in PDF.")
 
     def _save_to_storage_and_db() -> None:
-        db.merge(User(**current_user.model_dump()))
         new_key = make_object_key(current_user.user_id, stored_name)
 
         upload_bytes(data, new_key)

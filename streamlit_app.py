@@ -7,10 +7,23 @@ import httpx
 import streamlit as st
 
 DEFAULT_API_URL = os.getenv("API_BASE_URL", "http://localhost:8000")
-USER_OPTIONS = {
-    "user-1 (alice / acme)": "user-1",
-    "admin-1 (bob / acme)": "admin-1",
-}
+
+
+def _clear_session_auth() -> None:
+    st.session_state["access_token"] = None
+    st.session_state["current_user"] = None
+    st.session_state["active_conversation_id"] = None
+    st.session_state["selected_file"] = None
+    st.session_state["download_links"] = {}
+
+
+def _handle_api_error(exc: Exception, container: Any = st, prefix: str = "") -> None:
+    """Clear auth on 401 and display API errors on the target Streamlit container."""
+    msg = str(exc)
+    if "HTTP 401" in msg:
+        _clear_session_auth()
+        st.rerun()
+    container.error(f"{prefix}{msg}")
 
 
 def _api_request(
@@ -18,12 +31,13 @@ def _api_request(
     path: str,
     *,
     api_url: str,
-    token: str,
+    token: Optional[str] = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    """Send an authenticated request to the FastAPI backend and return JSON."""
+    """Send a request to the FastAPI backend and return parsed JSON."""
     headers = kwargs.pop("headers", {})
-    headers["Authorization"] = f"Bearer {token}"
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     with httpx.Client(base_url=api_url.rstrip("/"), timeout=60.0) as client:
         resp = client.request(method, path, headers=headers, **kwargs)
     if resp.is_error:
@@ -37,24 +51,25 @@ def _api_request(
 
 def _init_state() -> None:
     st.session_state.setdefault("api_url", DEFAULT_API_URL)
-    st.session_state.setdefault("active_user", "user-1")
+    st.session_state.setdefault("access_token", None)
+    st.session_state.setdefault("current_user", None)
     st.session_state.setdefault("active_conversation_id", None)
     st.session_state.setdefault("selected_file", None)
     st.session_state.setdefault("download_links", {})
 
 
-def _ctx() -> tuple[str, str, bool]:
+def _ctx() -> tuple[str, Optional[str], bool]:
     return (
         st.session_state.get("api_url", DEFAULT_API_URL),
-        st.session_state.get("active_user", "user-1"),
+        st.session_state.get("access_token"),
         bool(st.session_state.get("backend_ok", False)),
     )
 
 
 def _check_backend() -> None:
-    api_url, token, _ = _ctx()
+    api_url, _, _ = _ctx()
     try:
-        health = _api_request("GET", "/health", api_url=api_url, token=token)
+        health = _api_request("GET", "/health", api_url=api_url)
         st.session_state["backend_ok"] = health.get("status") == "ok"
         st.session_state["backend_error"] = None
     except Exception as exc:
@@ -96,6 +111,87 @@ def _render_trace(msg: dict[str, Any]) -> None:
                 st.json(tool_calls)
 
 
+def _render_auth_page() -> None:
+    """Render Login and Register tabs when unauthenticated."""
+    api_url, _, backend_ok = _ctx()
+    _, center, _ = st.columns([1, 2, 1])
+
+    with center:
+        st.title("Multi-Agent PDF Assistant")
+        st.caption("Sign in or create an account to continue.")
+
+        with st.expander("Backend Settings", expanded=not backend_ok):
+            new_url = st.text_input("Backend API URL", value=api_url)
+            if new_url != api_url:
+                st.session_state["api_url"] = new_url
+                st.rerun()
+            if backend_ok:
+                st.success("Backend: ok")
+            else:
+                st.error(f"Backend unreachable: {st.session_state.get('backend_error')}")
+
+        login_tab, register_tab = st.tabs(["Login", "Register"])
+
+        with login_tab:
+            with st.form("login_form"):
+                username = st.text_input("Username")
+                password = st.text_input("Password", type="password")
+                submitted = st.form_submit_button(
+                    "Sign In",
+                    type="primary",
+                    use_container_width=True,
+                )
+                if submitted:
+                    try:
+                        auth = _api_request(
+                            "POST",
+                            "/auth/login",
+                            api_url=api_url,
+                            json={"username": username, "password": password},
+                        )
+                        _clear_session_auth()
+                        st.session_state["access_token"] = auth["access_token"]
+                        st.session_state["current_user"] = auth["user"]
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+
+        with register_tab:
+            with st.form("register_form"):
+                reg_username = st.text_input("Username", help="Minimum 3 characters")
+                reg_org = st.text_input("Organization", value="default")
+                reg_password = st.text_input(
+                    "Password", type="password", help="Minimum 6 characters"
+                )
+                reg_confirm = st.text_input("Confirm Password", type="password")
+                reg_submitted = st.form_submit_button(
+                    "Create Account",
+                    type="primary",
+                    use_container_width=True,
+                )
+                if reg_submitted:
+                    if reg_password != reg_confirm:
+                        st.error("Passwords do not match.")
+                    else:
+                        try:
+                            auth = _api_request(
+                                "POST",
+                                "/auth/register",
+                                api_url=api_url,
+                                json={
+                                    "username": reg_username,
+                                    "password": reg_password,
+                                    "organization_name": reg_org,
+                                },
+                            )
+                            _clear_session_auth()
+                            st.session_state["access_token"] = auth["access_token"]
+                            st.session_state["current_user"] = auth["user"]
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(str(exc))
+
+
 def _render_conversations_sidebar() -> None:
     """Render ONLY conversation creation and conversation list in the left sidebar."""
     api_url, token, backend_ok = _ctx()
@@ -131,7 +227,7 @@ def _render_conversations_sidebar() -> None:
             st.session_state["conv_title_nonce"] = title_nonce + 1
             st.rerun()
         except Exception as exc:
-            st.sidebar.error(str(exc))
+            _handle_api_error(exc, st.sidebar)
 
     st.sidebar.divider()
 
@@ -140,7 +236,7 @@ def _render_conversations_sidebar() -> None:
             "GET", "/conversations", api_url=api_url, token=token
         ).get("conversations", [])
     except Exception as exc:
-        st.sidebar.error(str(exc))
+        _handle_api_error(exc, st.sidebar)
         return
 
     conv_ids = [c["id"] for c in conversations]
@@ -186,53 +282,59 @@ def _render_conversations_sidebar() -> None:
                     st.session_state["active_conversation_id"] = None
                 st.rerun()
             except Exception as exc:
-                st.sidebar.error(str(exc))
+                _handle_api_error(exc, st.sidebar)
 
 
 def _render_account_popover(container: Any) -> None:
-    """Compact account & backend settings popover in the main page header."""
-    api_url, token, backend_ok = _ctx()
-    current_label = next(
-        (lbl for lbl, tok in USER_OPTIONS.items() if tok == token),
-        list(USER_OPTIONS.keys())[0],
-    )
-    with container.popover("Settings", icon=":material/settings:", use_container_width=True):
-        st.caption("Backend: ok" if backend_ok else f"Offline: {st.session_state.get('backend_error')}")
+    """Compact account, backend settings, and logout popover in the page header."""
+    api_url, _, backend_ok = _ctx()
+    user = st.session_state.get("current_user") or {}
+    label = user.get("username", "Account")
+
+    with container.popover(label, icon=":material/account_circle:", use_container_width=True):
+        if user:
+            st.markdown(f"**{user.get('username')}** (`{user.get('role', 'user')}`)")
+            st.caption(f"Org: {user.get('organization_name', '-')}")
+        st.caption(
+            "Backend: ok"
+            if backend_ok
+            else f"Offline: {st.session_state.get('backend_error')}"
+        )
+
         new_url = st.text_input("Backend API URL", value=api_url)
         if new_url != api_url:
             st.session_state["api_url"] = new_url
             st.rerun()
 
-        labels = list(USER_OPTIONS.keys())
-        chosen_label = st.selectbox(
-            "User",
-            options=labels,
-            index=labels.index(current_label),
-        )
-        chosen_token = USER_OPTIONS[chosen_label]
-        if chosen_token != token:
-            st.session_state["active_user"] = chosen_token
-            st.session_state["active_conversation_id"] = None
-            st.session_state["selected_file"] = None
-            st.session_state["download_links"] = {}
+        if st.button(
+            "Logout",
+            icon=":material/logout:",
+            type="secondary",
+            use_container_width=True,
+        ):
+            _clear_session_auth()
             st.rerun()
 
 
 def _render_chat_page() -> None:
     api_url, token, backend_ok = _ctx()
-    title_col, scope_col, settings_col = st.columns([5, 3, 1.5], vertical_alignment="center")
+    title_col, scope_col, account_col = st.columns(
+        [5, 3, 1.8], vertical_alignment="center"
+    )
     title_col.title("Chat")
-    _render_account_popover(settings_col)
+    _render_account_popover(account_col)
 
     if not backend_ok:
-        st.warning("Backend API is unreachable. Open Settings in the top-right to check API URL.")
+        st.warning("Backend API is unreachable. Open Account settings in the top-right.")
         return
 
     files: list[dict[str, Any]] = []
     try:
-        files = _api_request("GET", "/files", api_url=api_url, token=token).get("files", [])
+        files = _api_request("GET", "/files", api_url=api_url, token=token).get(
+            "files", []
+        )
     except Exception as exc:
-        st.error(f"Failed to load PDFs: {exc}")
+        _handle_api_error(exc, st, "Failed to load PDFs: ")
 
     file_options = [None] + [f["file_name"] for f in files]
     current_file = st.session_state.get("selected_file")
@@ -270,7 +372,7 @@ def _render_chat_page() -> None:
             )
             messages = payload.get("messages", [])
         except Exception as exc:
-            st.error(f"Failed to load messages: {exc}")
+            _handle_api_error(exc, st, "Failed to load messages: ")
 
     for msg in messages:
         with st.chat_message("user"):
@@ -301,17 +403,17 @@ def _render_chat_page() -> None:
                     st.session_state["active_conversation_id"] = reply["conversation_id"]
                     st.rerun()
                 except Exception as exc:
-                    st.error(f"Chat failed: {exc}")
+                    _handle_api_error(exc, st, "Chat failed: ")
 
 
 def _render_files_page() -> None:
     api_url, token, backend_ok = _ctx()
-    title_col, settings_col = st.columns([8, 1.5], vertical_alignment="center")
+    title_col, account_col = st.columns([8, 1.8], vertical_alignment="center")
     title_col.title("Files & Upload")
-    _render_account_popover(settings_col)
+    _render_account_popover(account_col)
 
     if not backend_ok:
-        st.warning("Backend API is unreachable. Open Settings in the top-right to check API URL.")
+        st.warning("Backend API is unreachable. Open Account settings in the top-right.")
         return
 
     st.subheader("Upload PDF")
@@ -363,7 +465,7 @@ def _render_files_page() -> None:
             )
             st.rerun()
         except Exception as exc:
-            st.error(str(exc))
+            _handle_api_error(exc, st)
 
     if notice := st.session_state.pop("upload_notice", None):
         st.success(notice)
@@ -379,7 +481,7 @@ def _render_files_page() -> None:
             "files", []
         )
     except Exception as exc:
-        st.error(f"Failed to load files: {exc}")
+        _handle_api_error(exc, st, "Failed to load files: ")
         return
 
     if not files:
@@ -416,7 +518,7 @@ def _render_files_page() -> None:
                     )
                     download_links[fname] = dl["download_url"]
                 except Exception as exc:
-                    st.error(str(exc))
+                    _handle_api_error(exc, st)
 
             if b2.button("Chat", key=f"chat_{fname}", use_container_width=True):
                 st.session_state["selected_file"] = fname
@@ -435,7 +537,7 @@ def _render_files_page() -> None:
                         st.session_state["selected_file"] = None
                     st.rerun()
                 except Exception as exc:
-                    st.error(str(exc))
+                    _handle_api_error(exc, st)
 
             if fname in download_links:
                 st.link_button(
@@ -449,6 +551,10 @@ def main() -> None:
     st.set_page_config(page_title="Multi-Agent PDF Assistant", layout="wide")
     _init_state()
     _check_backend()
+
+    if not st.session_state.get("access_token"):
+        _render_auth_page()
+        return
 
     chat_page = st.Page(
         _render_chat_page,
