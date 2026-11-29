@@ -189,6 +189,7 @@ async def upload_file(
 @router.get("")
 async def list_files(
     conversation_id: Optional[str] = None,
+    embedded_only: bool = False,
     current_user: UserDetail = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -196,7 +197,11 @@ async def list_files(
         q = db.query(UploadedFile).filter_by(uploaded_by=current_user.user_id)
         if conversation_id:
             q = q.filter_by(conversation_id=conversation_id)
-        return q.order_by(UploadedFile.uploaded_at.desc()).all()
+        rows = q.order_by(UploadedFile.uploaded_at.desc()).all()
+        if embedded_only:
+            embedded_names = get_vector_store(current_user).list_embedded_files()
+            rows = [r for r in rows if r.file_name in embedded_names]
+        return rows
 
     rows = await asyncio.to_thread(_query)
     return {"files": [_serialize_file(r) for r in rows]}

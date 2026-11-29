@@ -10,7 +10,7 @@ from typing import Any
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_postgres import PGVector
-from sqlalchemy import delete as sa_delete
+from sqlalchemy import delete as sa_delete, select as sa_select
 
 from core.db import engine
 from core.pii import mask_pii, should_mask_pii
@@ -105,6 +105,31 @@ class PGVectorStore:
             result = session.execute(stmt)
             session.commit()
             return result.rowcount or 0
+
+    def list_embedded_files(self) -> set[str]:
+        """Return distinct file_name values stored in PGVector for the current user."""
+        with self.store._make_sync_session() as session:
+            collection = self.store.get_collection(session)
+            if not collection:
+                return set()
+
+            filter_clause = self.store._create_filter_clause(
+                {
+                    "user_id": self.current_user.user_id,
+                    "organization_name": self.current_user.organization_name,
+                }
+            )
+            stmt = (
+                sa_select(self.store.EmbeddingStore.cmetadata)
+                .where(self.store.EmbeddingStore.collection_id == collection.uuid)
+                .where(filter_clause)
+            )
+            rows = session.execute(stmt).scalars().all()
+            return {
+                meta["file_name"]
+                for meta in rows
+                if isinstance(meta, dict) and meta.get("file_name")
+            }
 
 
 def _gemini_embedding_key() -> str | None:

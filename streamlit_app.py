@@ -440,9 +440,13 @@ def _render_chat_page() -> None:
 
     files: list[dict[str, Any]] = []
     try:
-        files = _api_request("GET", "/files", api_url=api_url, token=token).get(
-            "files", []
-        )
+        files = _api_request(
+            "GET",
+            "/files",
+            api_url=api_url,
+            token=token,
+            params={"embedded_only": "true"},
+        ).get("files", [])
     except Exception as exc:
         _handle_api_error(exc, st, "Failed to load PDFs: ")
 
@@ -504,7 +508,7 @@ def _render_chat_page() -> None:
 
     prompt = st.chat_input("Ask a question about your PDFs or request an edit...")
     if prompt:
-        form_data: dict[str, str] = {"query": prompt}
+        form_data: dict[str, str] = {"query": prompt, "background": "true"}
         if active_conv_id:
             form_data["conversation_id"] = active_conv_id
         if selected_file:
@@ -512,7 +516,7 @@ def _render_chat_page() -> None:
         try:
             reply = _api_request(
                 "POST",
-                "/chat/async",
+                "/chat",
                 api_url=api_url,
                 token=token,
                 data=form_data,
