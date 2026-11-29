@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Annotated, Optional
+import logging
+from typing import Annotated, Callable, Optional
 
 from fastapi import APIRouter, Body, Depends, Form, HTTPException
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from core.db import get_db
 from core.user import UserDetail, get_current_user
@@ -19,10 +20,13 @@ from src.chat.chat_history import (
     get_recent_messages,
     list_conversations,
     save_message,
+    update_ai_response,
 )
 from src.models.db_models import Conversation, Message, UploadedFile
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+_BACKGROUND_CHAT_TASKS: set[asyncio.Task] = set()
 
 
 class CreateConversationRequest(BaseModel):
@@ -246,6 +250,106 @@ async def chat(
     msg_row = await asyncio.to_thread(_persist)
 
     return _serialize_message(msg_row)
+
+
+async def _run_chat_background(
+    session_factory: Callable[[], Session],
+    *,
+    message_id: int,
+    payload: dict,
+) -> None:
+    """Execute the multi-agent graph in the background and persist the final reply."""
+    try:
+        result = await graph.ainvoke(payload)
+        ai_text = ""
+        if result.get("messages"):
+            last_msg = result["messages"][-1]
+            ai_text = last_msg.content if hasattr(last_msg, "content") else str(last_msg)
+        ai_text = ai_text or "No response generated."
+
+        def _save_ok() -> None:
+            with session_factory() as db:
+                update_ai_response(
+                    db,
+                    message_id,
+                    ai_text,
+                    agent_outputs=result.get("agent_outputs"),
+                    tool_calls=result.get("tool_calls"),
+                    steps=result.get("steps"),
+                )
+
+        await asyncio.to_thread(_save_ok)
+    except Exception as exc:
+        logger.exception("Background chat failed for message_id=%s", message_id)
+
+        def _save_err() -> None:
+            with session_factory() as db:
+                update_ai_response(db, message_id, f"Assistant failed: {exc}")
+
+        await asyncio.to_thread(_save_err)
+
+
+@router.post("/chat/async", status_code=202)
+async def chat_async(
+    query: Annotated[str, Form()],
+    conversation_id: Annotated[Optional[str], Form()] = None,
+    file_name: Annotated[Optional[str], Form()] = None,
+    current_user: UserDetail = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    user_query = query.strip()
+    if not user_query:
+        raise HTTPException(400, "Provide a message.")
+
+    resolved_conv_id, resolved_file, available_files, past = await asyncio.to_thread(
+        _load_chat_context,
+        db,
+        user_id=current_user.user_id,
+        conversation_id=conversation_id,
+        file_name=file_name,
+    )
+
+    def _create_pending() -> Message:
+        conv_id = resolved_conv_id
+        if not conv_id:
+            conv = create_conversation(
+                db, current_user=current_user, title=user_query[:80]
+            )
+            conv_id = conv.id
+        return save_message(
+            db,
+            current_user=current_user,
+            conversation_id=conv_id,
+            msg_query=user_query,
+            ai_response="",
+        )
+
+    msg_row = await asyncio.to_thread(_create_pending)
+    session_factory = sessionmaker(
+        bind=db.get_bind(), autoflush=False, expire_on_commit=False
+    )
+    payload = {
+        "messages": [*past, HumanMessage(content=user_query)],
+        "current_user": current_user,
+        "file_name": resolved_file,
+        "available_files": available_files,
+    }
+    task = asyncio.create_task(
+        _run_chat_background(
+            session_factory,
+            message_id=msg_row.id,
+            payload=payload,
+        )
+    )
+    _BACKGROUND_CHAT_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_CHAT_TASKS.discard)
+
+    return {
+        "id": msg_row.id,
+        "conversation_id": msg_row.conversation_id,
+        "query": msg_row.msg_query,
+        "status": "pending",
+    }
 
 
 @router.get("/chat/history")

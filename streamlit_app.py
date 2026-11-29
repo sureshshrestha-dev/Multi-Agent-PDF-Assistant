@@ -323,6 +323,45 @@ def _render_account_popover(container: Any) -> None:
             st.rerun()
 
 
+def _render_chat_messages(messages: list[dict[str, Any]]) -> None:
+    for msg in messages:
+        with st.chat_message("user"):
+            st.write(msg["query"])
+        with st.chat_message("assistant"):
+            reply_text = (msg.get("response") or "").strip()
+            if reply_text:
+                st.write(msg["response"])
+                _render_trace(msg)
+            else:
+                st.info("⏳ Agents are working...")
+
+
+@st.fragment(run_every=1.5)
+def _poll_chat_fragment(
+    api_url: str,
+    token: Optional[str],
+    conversation_id: str,
+) -> None:
+    messages = st.session_state.pop("_initial_chat_messages", None)
+    if messages is None:
+        try:
+            payload = _api_request(
+                "GET",
+                f"/conversations/{conversation_id}/messages",
+                api_url=api_url,
+                token=token,
+            )
+            messages = payload.get("messages", [])
+        except Exception as exc:
+            _handle_api_error(exc, st, "Failed to load messages: ")
+            return
+
+    _render_chat_messages(messages)
+    still_pending = any(not (m.get("response") or "").strip() for m in messages)
+    if not still_pending:
+        st.rerun(scope="app")
+
+
 def _render_chat_page() -> None:
     api_url, token, backend_ok = _ctx()
     title_col, scope_col, account_col = st.columns(
@@ -389,36 +428,35 @@ def _render_chat_page() -> None:
         except Exception as exc:
             _handle_api_error(exc, st, "Failed to load messages: ")
 
-    for msg in messages:
-        with st.chat_message("user"):
-            st.write(msg["query"])
-        with st.chat_message("assistant"):
-            st.write(msg["response"])
-            _render_trace(msg)
+    has_pending = bool(
+        active_conv_id
+        and any(not (m.get("response") or "").strip() for m in messages)
+    )
+    if has_pending and active_conv_id:
+        st.session_state["_initial_chat_messages"] = messages
+        _poll_chat_fragment(api_url, token, active_conv_id)
+    else:
+        _render_chat_messages(messages)
 
     prompt = st.chat_input("Ask a question about your PDFs or request an edit...")
     if prompt:
-        with st.chat_message("user"):
-            st.write(prompt)
-        with st.chat_message("assistant"):
-            with st.spinner("Agents are working..."):
-                form_data: dict[str, str] = {"query": prompt}
-                if active_conv_id:
-                    form_data["conversation_id"] = active_conv_id
-                if selected_file:
-                    form_data["file_name"] = selected_file
-                try:
-                    reply = _api_request(
-                        "POST",
-                        "/chat",
-                        api_url=api_url,
-                        token=token,
-                        data=form_data,
-                    )
-                    st.session_state["active_conversation_id"] = reply["conversation_id"]
-                    st.rerun()
-                except Exception as exc:
-                    _handle_api_error(exc, st, "Chat failed: ")
+        form_data: dict[str, str] = {"query": prompt}
+        if active_conv_id:
+            form_data["conversation_id"] = active_conv_id
+        if selected_file:
+            form_data["file_name"] = selected_file
+        try:
+            reply = _api_request(
+                "POST",
+                "/chat/async",
+                api_url=api_url,
+                token=token,
+                data=form_data,
+            )
+            st.session_state["active_conversation_id"] = reply["conversation_id"]
+            st.rerun()
+        except Exception as exc:
+            _handle_api_error(exc, st, "Chat failed: ")
 
 
 def _format_file_status(file_row: dict[str, Any]) -> str:
