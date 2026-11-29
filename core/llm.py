@@ -12,7 +12,7 @@ from typing import Any, Optional, Type
 from dotenv import load_dotenv
 from google import genai as google_genai
 from google.genai import types as genai_types
-from openai import AsyncOpenAI, OpenAI
+from openai import AsyncOpenAI
 from pydantic import BaseModel
 
 load_dotenv()
@@ -212,26 +212,6 @@ def _parse_tool_arguments(raw_args: Any, tool_name: str) -> dict[str, Any]:
     return dict(raw_args)
 
 
-def _execute_tool_sync(
-    tool_executor: dict[str, Any],
-    name: str,
-    args: dict[str, Any],
-    tool_trace: Optional[list[dict[str, Any]]],
-) -> Any:
-    fn = tool_executor.get(name)
-    if fn is None:
-        raise ValueError(f"Model called unknown tool: {name}")
-    try:
-        res = fn(**args)
-    except Exception as exc:
-        if tool_trace is not None:
-            tool_trace.append({"tool": name, "args": args, "error": str(exc)})
-        raise
-    if tool_trace is not None:
-        tool_trace.append({"tool": name, "args": args, "result": res})
-    return res
-
-
 async def _execute_tool_async(
     tool_executor: dict[str, Any],
     name: str,
@@ -346,54 +326,6 @@ def _prepare_gemini_request(
     config = genai_types.GenerateContentConfig(**config_kwargs)
     contents = _to_contents(history, user_prompt)
     return client, _gemini_model(model), contents, config, api_key
-
-
-def _generate_gemini(
-    system_instruction: str,
-    *,
-    user_prompt: str,
-    history: Optional[list[Any]] = None,
-    schema: Optional[Type[BaseModel]] = None,
-    tools: Optional[list[dict]] = None,
-    tool_executor: Optional[dict[str, Any]] = None,
-    tool_trace: Optional[list[dict[str, Any]]] = None,
-    thinking_budget: Optional[int] = None,
-    max_tool_rounds: int = 3,
-    model: Optional[str] = None,
-) -> Any:
-    client, model_name, contents, config, api_key = _prepare_gemini_request(
-        system_instruction,
-        user_prompt,
-        history=history,
-        schema=schema,
-        tools=tools,
-        thinking_budget=thinking_budget,
-        model=model,
-    )
-
-    response = None
-    for round_idx in range(max_tool_rounds + 1):
-        try:
-            response = client.models.generate_content(
-                model=model_name, contents=contents, config=config
-            )
-        except Exception as exc:
-            if round_idx == 0:
-                raise _ProviderCallError("gemini", api_key or "", exc) from exc
-            raise
-        calls = _extract_function_calls(response)
-        if calls and tool_executor and round_idx < max_tool_rounds:
-            results = []
-            for fc in calls:
-                args = dict(getattr(fc, "args", None) or {})
-                res = _execute_tool_sync(tool_executor, fc.name, args, tool_trace)
-                results.append((fc.name, res))
-            contents.append(response.candidates[0].content)
-            contents.append(_build_tool_response_content(results))
-            continue
-        break
-
-    return _parse_response_text(getattr(response, "text", None), schema)
 
 
 async def _agenerate_gemini(
@@ -572,62 +504,12 @@ def _append_openai_tool_round(
         )
 
 
-def _close_sync_client(client: Any) -> None:
-    close_fn = getattr(client, "close", None)
-    if callable(close_fn):
-        close_fn()
-
-
 async def _close_async_client(client: Any) -> None:
     close_fn = getattr(client, "close", None)
     if callable(close_fn):
         res = close_fn()
         if inspect.isawaitable(res):
             await res
-
-
-def _run_groq_rounds_sync(
-    client: Any,
-    api_key: str,
-    messages: list[dict[str, Any]],
-    request_kwargs: dict[str, Any],
-    *,
-    schema: Optional[Type[BaseModel]],
-    tool_executor: Optional[dict[str, Any]],
-    tool_trace: Optional[list[dict[str, Any]]],
-    max_tool_rounds: int,
-) -> Any:
-    content: Optional[str] = None
-    for round_idx in range(max_tool_rounds + 1):
-        try:
-            response = client.chat.completions.create(**request_kwargs)
-        except Exception as exc:
-            if round_idx == 0:
-                if _is_model_not_found_error(exc):
-                    raise _ModelNotFoundError(request_kwargs["model"], exc) from exc
-                raise _ProviderCallError("groq", api_key, exc) from exc
-            raise
-        message, calls, content = _extract_openai_message(response)
-        if calls and tool_executor and round_idx < max_tool_rounds:
-            tool_calls_payload: list[dict[str, Any]] = []
-            results: list[tuple[str, str, Any]] = []
-            for idx, tc in enumerate(calls):
-                tc_id, name, args, serialized_args = _extract_openai_tool_call(
-                    tc, round_idx, idx
-                )
-                res = _execute_tool_sync(tool_executor, name, args, tool_trace)
-                tool_calls_payload.append(
-                    {
-                        "id": tc_id,
-                        "type": "function",
-                        "function": {"name": name, "arguments": serialized_args},
-                    }
-                )
-                results.append((tc_id, name, res))
-            _append_openai_tool_round(messages, message, tool_calls_payload, results)
-            continue
-        break
-    return _parse_response_text(content, schema)
 
 
 async def _run_groq_rounds_async(
@@ -672,58 +554,6 @@ async def _run_groq_rounds_async(
             continue
         break
     return _parse_response_text(content, schema)
-
-
-def _generate_groq(
-    system_instruction: str,
-    *,
-    user_prompt: str,
-    history: Optional[list[Any]] = None,
-    schema: Optional[Type[BaseModel]] = None,
-    tools: Optional[list[dict]] = None,
-    tool_executor: Optional[dict[str, Any]] = None,
-    tool_trace: Optional[list[dict[str, Any]]] = None,
-    max_tool_rounds: int = 3,
-    model: Optional[str] = None,
-) -> Any:
-    api_key, base_url, base_messages, request_kwargs = _prepare_groq_request(
-        system_instruction,
-        user_prompt,
-        history=history,
-        schema=schema,
-        tools=tools,
-        model=model,
-    )
-    model_candidates = _groq_model_candidates(api_key, model)
-    client = OpenAI(api_key=api_key, base_url=base_url)
-    try:
-        for model_idx, model_name in enumerate(model_candidates):
-            messages = list(base_messages)
-            attempt_kwargs = {**request_kwargs, "model": model_name, "messages": messages}
-            try:
-                return _run_groq_rounds_sync(
-                    client,
-                    api_key,
-                    messages,
-                    attempt_kwargs,
-                    schema=schema,
-                    tool_executor=tool_executor,
-                    tool_trace=tool_trace,
-                    max_tool_rounds=max_tool_rounds,
-                )
-            except _ModelNotFoundError as err:
-                _UNAVAILABLE_GROQ_MODELS.add((api_key, model_name))
-                if model_idx + 1 < len(model_candidates):
-                    logger.warning(
-                        "Groq model '%s' unavailable (%s); trying '%s'.",
-                        model_name,
-                        err.original_exc,
-                        model_candidates[model_idx + 1],
-                    )
-                    continue
-                raise _ProviderCallError("groq", api_key, err.original_exc) from err.original_exc
-    finally:
-        _close_sync_client(client)
 
 
 async def _agenerate_groq(
@@ -776,61 +606,6 @@ async def _agenerate_groq(
                 raise _ProviderCallError("groq", api_key, err.original_exc) from err.original_exc
     finally:
         await _close_async_client(client)
-
-
-def generate(
-    system_instruction: str,
-    *,
-    user_prompt: str,
-    history: Optional[list[Any]] = None,
-    schema: Optional[Type[BaseModel]] = None,
-    tools: Optional[list[dict]] = None,
-    tool_executor: Optional[dict[str, Any]] = None,
-    tool_trace: Optional[list[dict[str, Any]]] = None,
-    thinking_budget: Optional[int] = None,
-    max_tool_rounds: int = 3,
-    provider: Optional[str] = None,
-    model: Optional[str] = None,
-) -> Any:
-    """Call the configured LLM provider (Gemini or Groq) synchronously."""
-    candidates = _resolve_provider_candidates(provider)
-    for idx, candidate in enumerate(candidates):
-        try:
-            if candidate == "gemini":
-                return _generate_gemini(
-                    system_instruction,
-                    user_prompt=user_prompt,
-                    history=history,
-                    schema=schema,
-                    tools=tools,
-                    tool_executor=tool_executor,
-                    tool_trace=tool_trace,
-                    thinking_budget=thinking_budget,
-                    max_tool_rounds=max_tool_rounds,
-                    model=model,
-                )
-            return _generate_groq(
-                system_instruction,
-                user_prompt=user_prompt,
-                history=history,
-                schema=schema,
-                tools=tools,
-                tool_executor=tool_executor,
-                tool_trace=tool_trace,
-                max_tool_rounds=max_tool_rounds,
-                model=model,
-            )
-        except _ProviderCallError as err:
-            _mark_key_unavailable(err.provider, err.api_key, err.original_exc)
-            if idx + 1 < len(candidates):
-                logger.warning(
-                    "LLM provider '%s' failed (%s); falling back to '%s'.",
-                    err.provider,
-                    err.original_exc,
-                    candidates[idx + 1],
-                )
-                continue
-            raise err.original_exc from None
 
 
 async def agenerate(

@@ -18,7 +18,7 @@ from sqlalchemy.pool import StaticPool
 
 import core.llm as core_llm
 from core.db import Base, get_db, init_db
-from core.llm import agenerate, generate
+from core.llm import agenerate
 from core.pgvector import PGVectorStore, get_embeddings, get_vector_store
 from core.user import (
     UserDetail,
@@ -196,13 +196,13 @@ class LLMWrapperTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, 3)
         self.assertEqual(mock_client.aio.models.generate_content.await_count, 4)
 
-    def test_generate_schema_strips_json_fences_and_falls_back_to_google_api_key(self) -> None:
+    async def test_agenerate_schema_strips_json_fences_and_falls_back_to_google_api_key(self) -> None:
         resp = SimpleNamespace(
             candidates=[SimpleNamespace(content=SimpleNamespace(parts=[]))],
             text='```json\n{"tasks": []}\n```',
         )
         mock_client = MagicMock()
-        mock_client.models.generate_content = MagicMock(return_value=resp)
+        mock_client.aio.models.generate_content = AsyncMock(return_value=resp)
 
         with (
             patch.dict(
@@ -213,12 +213,12 @@ class LLMWrapperTests(unittest.IsolatedAsyncioTestCase):
             patch("core.llm.google_genai.Client", return_value=mock_client) as client_cls,
         ):
             os.environ.pop("GEMINI_API_KEY", None)
-            plan = generate("sys", user_prompt="hello", schema=TaskPlan)
+            plan = await agenerate("sys", user_prompt="hello", schema=TaskPlan)
 
         self.assertEqual(plan.tasks, [])
         self.assertEqual(client_cls.call_args.kwargs["api_key"], "gk-test")
 
-    def test_generate_groq_structured_output_and_gorq_key_fallback(self) -> None:
+    async def test_agenerate_groq_structured_output_and_gorq_key_fallback(self) -> None:
         resp = SimpleNamespace(
             choices=[
                 SimpleNamespace(
@@ -230,7 +230,8 @@ class LLMWrapperTests(unittest.IsolatedAsyncioTestCase):
             ]
         )
         mock_client = MagicMock()
-        mock_client.chat.completions.create = MagicMock(return_value=resp)
+        mock_client.chat.completions.create = AsyncMock(return_value=resp)
+        mock_client.close = AsyncMock()
 
         with (
             patch.dict(
@@ -242,9 +243,9 @@ class LLMWrapperTests(unittest.IsolatedAsyncioTestCase):
                 },
                 clear=True,
             ),
-            patch("core.llm.OpenAI", return_value=mock_client) as openai_cls,
+            patch("core.llm.AsyncOpenAI", return_value=mock_client) as openai_cls,
         ):
-            plan = generate(
+            plan = await agenerate(
                 "sys",
                 user_prompt="Find term",
                 history=[HumanMessage(content="Hi"), AIMessage(content="Hello!")],
@@ -265,7 +266,7 @@ class LLMWrapperTests(unittest.IsolatedAsyncioTestCase):
             [m["role"] for m in create_kwargs["messages"]],
             ["system", "user", "assistant", "user"],
         )
-        mock_client.close.assert_called_once()
+        mock_client.close.assert_awaited_once()
 
     async def test_agenerate_groq_tool_calling_and_trace(self) -> None:
         tc = SimpleNamespace(
@@ -411,10 +412,10 @@ class LLMWrapperTests(unittest.IsolatedAsyncioTestCase):
 
         mock_groq.chat.completions.create.assert_not_called()
 
-    def test_invalid_llm_provider_raises_value_error(self) -> None:
+    async def test_invalid_llm_provider_raises_value_error(self) -> None:
         with patch.dict(os.environ, {"LLM_PROVIDER": "unknown"}, clear=True):
             with self.assertRaises(ValueError):
-                generate("sys", user_prompt="hi")
+                await agenerate("sys", user_prompt="hi")
 
     async def test_agenerate_groq_falls_back_on_404_model_not_found_and_caches_bad_model(self) -> None:
         attempted_models: list[str] = []
@@ -455,37 +456,6 @@ class LLMWrapperTests(unittest.IsolatedAsyncioTestCase):
             ["llama-3.3-70b-versatile", "openai/gpt-oss-120b", "openai/gpt-oss-120b"],
         )
 
-    def test_generate_groq_falls_back_on_404_model_not_found(self) -> None:
-        attempted_models: list[str] = []
-
-        def fake_create(**kwargs):
-            attempted_models.append(kwargs["model"])
-            if kwargs["model"] == "llama-3.3-70b-versatile":
-                raise RuntimeError("Error code: 404 - model_not_found")
-            return SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content="Sync fallback ok", tool_calls=None))]
-            )
-
-        mock_client = MagicMock()
-        mock_client.chat.completions.create = MagicMock(side_effect=fake_create)
-
-        with (
-            patch.dict(
-                os.environ,
-                {
-                    "LLM_PROVIDER": "groq",
-                    "GROQ_API_KEY": "gsk-sync-test",
-                    "GROQ_MODEL": "llama-3.3-70b-versatile",
-                },
-                clear=True,
-            ),
-            patch("core.llm.OpenAI", return_value=mock_client),
-        ):
-            out = generate("sys", user_prompt="hello")
-
-        self.assertEqual(out, "Sync fallback ok")
-        self.assertEqual(attempted_models, ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"])
-
 
 class PGVectorAndToolsTests(unittest.TestCase):
     def test_similarity_search_wraps_or_filter_inside_and(self) -> None:
@@ -518,6 +488,7 @@ class PGVectorAndToolsTests(unittest.TestCase):
                 "$and": [
                     {"user_id": "user-1"},
                     {"organization_name": "acme"},
+                    {"$or": [{"is_latest": True}, {"is_latest": {"$exists": False}}]},
                     {"$or": [{"file_name": "doc.pdf"}, {"original_name": "doc.pdf"}]},
                 ]
             },
