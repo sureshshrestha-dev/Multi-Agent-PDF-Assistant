@@ -9,12 +9,19 @@ def search_database(
     pdf_name: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     store = get_vector_store(current_user=current_user)
-    doc_filter = {"file_name": pdf_name} if pdf_name else None
+    doc_filter = (
+        {"$or": [{"file_name": pdf_name}, {"original_name": pdf_name}]}
+        if pdf_name
+        else None
+    )
     docs = store.similarity_search(query, k=4, filter=doc_filter)
 
     return [
         {
             "file_name": d.metadata.get("file_name", pdf_name or "unknown"),
+            "original_name": d.metadata.get(
+                "original_name", d.metadata.get("file_name", pdf_name or "unknown")
+            ),
             "page": d.metadata.get("page", "?"),
             "text": d.page_content,
         }
@@ -29,7 +36,9 @@ def edit_pdf(
     replace_with: Optional[str] = None,
     pages: Optional[list[int]] = None,
 ) -> str:
-    return "edited"
+    raise NotImplementedError(
+        "PDF editing is not implemented yet; original file was not modified."
+    )
 
 
 
@@ -80,9 +89,4 @@ EDIT_PDF_SCHEMA = {
         },
         "required": ["action", "pdf_name"],
     },
-}
-
-TOOL_REGISTRY = {
-    "search_database": {"schema": SEARCH_DATABASE_SCHEMA, "fn": search_database},
-    "edit_pdf":        {"schema": EDIT_PDF_SCHEMA,        "fn": edit_pdf},
 }

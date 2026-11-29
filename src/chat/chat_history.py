@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from sqlalchemy.orm import Session
 
 from core.user import UserDetail
@@ -15,9 +16,16 @@ def save_message(
     *,
     current_user: UserDetail,
     msg_query: str,
+    ai_response: str = "",
+    agent_outputs: Optional[list[str]] = None,
 ) -> Message:
     db.merge(User(**current_user.model_dump()))
-    msg = Message(user_id=current_user.user_id, msg_query=msg_query, ai_response="")
+    msg = Message(
+        user_id=current_user.user_id,
+        msg_query=msg_query,
+        ai_response=ai_response,
+        agent_outputs=agent_outputs,
+    )
     db.add(msg)
     db.commit()
     db.refresh(msg)
@@ -44,19 +52,18 @@ def get_recent_messages(
     user_id: str,
     limit: int = 5,
     exclude_id: Optional[int] = None,
-) -> list[dict]:
-    """Return the last `limit` messages (oldest-first) for LLM context."""
-    q = db.query(Message).filter_by(user_id=user_id)
+) -> list[BaseMessage]:
+    """Return the last `limit` completed turns (oldest-first) as HumanMessage/AIMessage."""
+    q = db.query(Message).filter_by(user_id=user_id).filter(Message.ai_response != "")
     if exclude_id is not None:
         q = q.filter(Message.id != exclude_id)
     rows = q.order_by(Message.created_at.desc(), Message.id.desc()).limit(limit).all()
     rows.reverse()
 
-    history = []
+    history: list[BaseMessage] = []
     for r in rows:
-        history.append({"role": "user", "content": r.msg_query})
-        if r.ai_response:
-            history.append({"role": "assistant", "content": r.ai_response})
+        history.append(HumanMessage(content=r.msg_query))
+        history.append(AIMessage(content=r.ai_response))
     return history
 
 
