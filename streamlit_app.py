@@ -77,6 +77,17 @@ def _check_backend() -> None:
         st.session_state["backend_error"] = str(exc)
 
 
+def _render_step_payload(label: str, value: Any) -> None:
+    """Render structured trace payloads as JSON and plain scalars/strings as text."""
+    if value is None:
+        return
+    st.caption(label)
+    if isinstance(value, (dict, list)):
+        st.json(value)
+    else:
+        st.write(value)
+
+
 def _render_trace(msg: dict[str, Any]) -> None:
     """Render supervisor, worker-agent, and tool execution trace for one turn."""
     steps = msg.get("steps") or []
@@ -95,20 +106,16 @@ def _render_trace(msg: dict[str, Any]) -> None:
                 if parent and parent != name:
                     label += f" (by {parent})"
                 st.markdown(f"**{label}**")
-                if step.get("input") is not None:
-                    st.caption("Input")
-                    st.json(step["input"])
-                if step.get("output") is not None:
-                    st.caption("Output")
-                    if isinstance(step["output"], (dict, list)):
-                        st.json(step["output"])
-                    else:
-                        st.write(step["output"])
+                _render_step_payload("Input", step.get("input"))
+                _render_step_payload("Output", step.get("output"))
         else:
             for out in agent_outputs:
                 st.write(out)
             if tool_calls:
-                st.json(tool_calls)
+                if isinstance(tool_calls, (dict, list)):
+                    st.json(tool_calls)
+                else:
+                    st.write(tool_calls)
 
 
 def _render_auth_page() -> None:

@@ -1,6 +1,6 @@
 import operator
 from functools import partial
-from typing import Annotated, Optional, TypedDict
+from typing import Annotated, Any, Optional, TypedDict
 
 from langchain_core.messages import AIMessage, AnyMessage
 from langgraph.graph import END, START, StateGraph
@@ -34,6 +34,8 @@ class AgentState(TypedDict, total=False):
     tasks: list[dict[str, str]]
     task_instruction: str
     agent_outputs: Annotated[list[str], operator.add]
+    tool_calls: Annotated[list[dict[str, Any]], operator.add]
+    steps: Annotated[list[dict[str, Any]], operator.add]
 
 
 def _files_context(state: AgentState) -> str:
@@ -49,6 +51,40 @@ def _files_context(state: AgentState) -> str:
     return "\n".join(parts)
 
 
+def _worker_trace_payload(
+    agent_name: str,
+    instruction: str,
+    answer: str,
+    trace: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build merged state update with agent summary, tool_calls, and step records."""
+    tool_entries = [{"agent": agent_name, **t} for t in trace]
+    step_entries = [
+        {
+            "role": "tool",
+            "name": t["tool"],
+            "agent": agent_name,
+            "input": t.get("args"),
+            "output": t["result"] if "result" in t else {"error": t.get("error")},
+        }
+        for t in trace
+    ]
+    step_entries.append(
+        {
+            "role": "agent",
+            "name": agent_name,
+            "agent": agent_name,
+            "input": instruction,
+            "output": answer,
+        }
+    )
+    return {
+        "agent_outputs": [f"[{agent_name}] {answer}"],
+        "tool_calls": tool_entries,
+        "steps": step_entries,
+    }
+
+
 async def supervisor(state: AgentState) -> dict:
     files_ctx = _files_context(state)
     prompt = state["messages"][-1].content
@@ -60,7 +96,19 @@ async def supervisor(state: AgentState) -> dict:
         history=state["messages"][:-1],
         schema=TaskPlan,
     )
-    return {"tasks": [t.model_dump() for t in plan.tasks]}
+    tasks = [t.model_dump() for t in plan.tasks]
+    return {
+        "tasks": tasks,
+        "steps": [
+            {
+                "role": "supervisor",
+                "name": "supervisor",
+                "agent": "supervisor",
+                "input": prompt,
+                "output": tasks,
+            }
+        ],
+    }
 
 
 async def rag_agent(state: AgentState) -> dict:
@@ -68,6 +116,7 @@ async def rag_agent(state: AgentState) -> dict:
     prompt = f"Question: {state['task_instruction']}"
     if files_ctx:
         prompt = f"{files_ctx}\n\n{prompt}"
+    trace: list[dict[str, Any]] = []
     try:
         answer = await agenerate(
             RAG_PROMPT,
@@ -80,25 +129,28 @@ async def rag_agent(state: AgentState) -> dict:
                     pdf_name=state.get("file_name"),
                 )
             },
+            tool_trace=trace,
             thinking_budget=1024,
         )
     except Exception as exc:
         answer = f"Search failed: {exc}"
-    return {"agent_outputs": [f"[rag_agent] {answer}"]}
+    return _worker_trace_payload("rag_agent", state["task_instruction"], answer, trace)
 
 
 async def file_edit_agent(state: AgentState) -> dict:
     files_ctx = _files_context(state) or "Active file: None"
+    trace: list[dict[str, Any]] = []
     try:
         result = await agenerate(
             FILE_EDIT_PROMPT,
             user_prompt=f"{files_ctx}\n\nInstruction: {state['task_instruction']}",
             tools=[EDIT_PDF_SCHEMA],
             tool_executor={"edit_pdf": edit_pdf},
+            tool_trace=trace,
         )
     except Exception as exc:
         result = f"Edit failed: {exc}"
-    return {"agent_outputs": [f"[file_edit_agent] {result}"]}
+    return _worker_trace_payload("file_edit_agent", state["task_instruction"], result, trace)
 
 
 async def synthesizer(state: AgentState) -> dict:
