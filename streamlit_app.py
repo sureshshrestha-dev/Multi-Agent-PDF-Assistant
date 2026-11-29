@@ -273,13 +273,6 @@ def _render_conversations_sidebar() -> None:
         st.sidebar.error("Backend unreachable.")
         return
 
-    title_nonce = st.session_state.setdefault("conv_title_nonce", 0)
-    new_title = st.sidebar.text_input(
-        "New conversation",
-        placeholder="Conversation title (optional)...",
-        label_visibility="collapsed",
-        key=f"new_conv_title_{title_nonce}",
-    )
     if st.sidebar.button(
         "Add Conversation",
         icon=":material/add:",
@@ -287,17 +280,15 @@ def _render_conversations_sidebar() -> None:
         use_container_width=True,
     ):
         try:
-            payload = {"title": new_title.strip()} if new_title.strip() else None
             created = _api_request(
                 "POST",
                 "/conversations",
                 api_url=api_url,
                 token=token,
-                json=payload,
+                json=None,
             )
             st.session_state["active_conversation_id"] = created["id"]
-            st.session_state["conv_title_nonce"] = title_nonce + 1
-            st.rerun()
+            _switch_to_chat()
         except Exception as exc:
             _handle_api_error(exc, st.sidebar)
 
@@ -335,7 +326,7 @@ def _render_conversations_sidebar() -> None:
             use_container_width=True,
         ):
             st.session_state["active_conversation_id"] = cid
-            st.rerun()
+            _switch_to_chat()
         if del_col.button(
             "",
             icon=":material/delete:",
@@ -355,6 +346,14 @@ def _render_conversations_sidebar() -> None:
                 st.rerun()
             except Exception as exc:
                 _handle_api_error(exc, st.sidebar)
+
+
+def _switch_to_chat() -> None:
+    """Navigate to the Chat page when a conversation or file-chat action is clicked."""
+    chat_page = st.session_state.get("_chat_page")
+    if chat_page is not None:
+        st.switch_page(chat_page)
+    st.rerun()
 
 
 def _render_account_popover(container: Any) -> None:
