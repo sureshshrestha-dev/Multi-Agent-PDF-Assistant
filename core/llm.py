@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 load_dotenv()
 
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 
 
 def _build_tool_declarations(tool_schemas: list[dict]) -> list[genai_types.Tool]:
@@ -152,6 +152,7 @@ def generate(
     schema: Optional[Type[BaseModel]] = None,
     tools: Optional[list[dict]] = None,
     tool_executor: Optional[dict[str, Any]] = None,
+    tool_trace: Optional[list[dict[str, Any]]] = None,
     thinking_budget: Optional[int] = None,
     max_tool_rounds: int = 5,
 ) -> Any:
@@ -174,7 +175,15 @@ def generate(
             results = []
             for fc in calls:
                 fn, args = _resolve_tool(tool_executor, fc)
-                results.append((fc.name, fn(**args)))
+                try:
+                    res = fn(**args)
+                except Exception as exc:
+                    if tool_trace is not None:
+                        tool_trace.append({"tool": fc.name, "args": args, "error": str(exc)})
+                    raise
+                if tool_trace is not None:
+                    tool_trace.append({"tool": fc.name, "args": args, "result": res})
+                results.append((fc.name, res))
             contents.append(response.candidates[0].content)
             contents.append(_build_tool_response_content(results))
             continue
@@ -191,6 +200,7 @@ async def agenerate(
     schema: Optional[Type[BaseModel]] = None,
     tools: Optional[list[dict]] = None,
     tool_executor: Optional[dict[str, Any]] = None,
+    tool_trace: Optional[list[dict[str, Any]]] = None,
     thinking_budget: Optional[int] = None,
     max_tool_rounds: int = 5,
 ) -> Any:
@@ -213,10 +223,17 @@ async def agenerate(
             results = []
             for fc in calls:
                 fn, args = _resolve_tool(tool_executor, fc)
-                if inspect.iscoroutinefunction(fn):
-                    res = await fn(**args)
-                else:
-                    res = await asyncio.to_thread(fn, **args)
+                try:
+                    if inspect.iscoroutinefunction(fn):
+                        res = await fn(**args)
+                    else:
+                        res = await asyncio.to_thread(fn, **args)
+                except Exception as exc:
+                    if tool_trace is not None:
+                        tool_trace.append({"tool": fc.name, "args": args, "error": str(exc)})
+                    raise
+                if tool_trace is not None:
+                    tool_trace.append({"tool": fc.name, "args": args, "result": res})
                 results.append((fc.name, res))
             contents.append(response.candidates[0].content)
             contents.append(_build_tool_response_content(results))

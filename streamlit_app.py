@@ -1,0 +1,474 @@
+from __future__ import annotations
+
+import os
+from typing import Any, Optional
+
+import httpx
+import streamlit as st
+
+DEFAULT_API_URL = os.getenv("API_BASE_URL", "http://localhost:8000")
+USER_OPTIONS = {
+    "user-1 (alice / acme)": "user-1",
+    "admin-1 (bob / acme)": "admin-1",
+}
+
+
+def _api_request(
+    method: str,
+    path: str,
+    *,
+    api_url: str,
+    token: str,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Send an authenticated request to the FastAPI backend and return JSON."""
+    headers = kwargs.pop("headers", {})
+    headers["Authorization"] = f"Bearer {token}"
+    with httpx.Client(base_url=api_url.rstrip("/"), timeout=60.0) as client:
+        resp = client.request(method, path, headers=headers, **kwargs)
+    if resp.is_error:
+        try:
+            detail = resp.json().get("detail", resp.text)
+        except Exception:
+            detail = resp.text
+        raise RuntimeError(f"HTTP {resp.status_code}: {detail}")
+    return resp.json()
+
+
+def _init_state() -> None:
+    st.session_state.setdefault("api_url", DEFAULT_API_URL)
+    st.session_state.setdefault("active_user", "user-1")
+    st.session_state.setdefault("active_conversation_id", None)
+    st.session_state.setdefault("selected_file", None)
+    st.session_state.setdefault("download_links", {})
+
+
+def _ctx() -> tuple[str, str, bool]:
+    return (
+        st.session_state.get("api_url", DEFAULT_API_URL),
+        st.session_state.get("active_user", "user-1"),
+        bool(st.session_state.get("backend_ok", False)),
+    )
+
+
+def _check_backend() -> None:
+    api_url, token, _ = _ctx()
+    try:
+        health = _api_request("GET", "/health", api_url=api_url, token=token)
+        st.session_state["backend_ok"] = health.get("status") == "ok"
+        st.session_state["backend_error"] = None
+    except Exception as exc:
+        st.session_state["backend_ok"] = False
+        st.session_state["backend_error"] = str(exc)
+
+
+def _render_trace(msg: dict[str, Any]) -> None:
+    """Render supervisor, worker-agent, and tool execution trace for one turn."""
+    steps = msg.get("steps") or []
+    agent_outputs = msg.get("agent_outputs") or []
+    tool_calls = msg.get("tool_calls") or []
+    if not (steps or agent_outputs or tool_calls):
+        return
+
+    with st.expander("Agent & Tool Trace"):
+        if steps:
+            for idx, step in enumerate(steps, start=1):
+                role = step.get("role", "step").upper()
+                name = step.get("name", "unknown")
+                parent = step.get("agent")
+                label = f"{idx}. [{role}] {name}"
+                if parent and parent != name:
+                    label += f" (by {parent})"
+                st.markdown(f"**{label}**")
+                if step.get("input") is not None:
+                    st.caption("Input")
+                    st.json(step["input"])
+                if step.get("output") is not None:
+                    st.caption("Output")
+                    if isinstance(step["output"], (dict, list)):
+                        st.json(step["output"])
+                    else:
+                        st.write(step["output"])
+        else:
+            for out in agent_outputs:
+                st.write(out)
+            if tool_calls:
+                st.json(tool_calls)
+
+
+def _render_conversations_sidebar() -> None:
+    """Render ONLY conversation creation and conversation list in the left sidebar."""
+    api_url, token, backend_ok = _ctx()
+    st.sidebar.subheader("Conversations")
+
+    if not backend_ok:
+        st.sidebar.error("Backend unreachable.")
+        return
+
+    title_nonce = st.session_state.setdefault("conv_title_nonce", 0)
+    new_title = st.sidebar.text_input(
+        "New conversation",
+        placeholder="Conversation title (optional)...",
+        label_visibility="collapsed",
+        key=f"new_conv_title_{title_nonce}",
+    )
+    if st.sidebar.button(
+        "Add Conversation",
+        icon=":material/add:",
+        type="primary",
+        use_container_width=True,
+    ):
+        try:
+            payload = {"title": new_title.strip()} if new_title.strip() else None
+            created = _api_request(
+                "POST",
+                "/conversations",
+                api_url=api_url,
+                token=token,
+                json=payload,
+            )
+            st.session_state["active_conversation_id"] = created["id"]
+            st.session_state["conv_title_nonce"] = title_nonce + 1
+            st.rerun()
+        except Exception as exc:
+            st.sidebar.error(str(exc))
+
+    st.sidebar.divider()
+
+    try:
+        conversations = _api_request(
+            "GET", "/conversations", api_url=api_url, token=token
+        ).get("conversations", [])
+    except Exception as exc:
+        st.sidebar.error(str(exc))
+        return
+
+    conv_ids = [c["id"] for c in conversations]
+    active_conv = st.session_state.get("active_conversation_id")
+    if conv_ids and active_conv not in conv_ids:
+        active_conv = conv_ids[0]
+        st.session_state["active_conversation_id"] = active_conv
+    elif not conv_ids:
+        active_conv = None
+        st.session_state["active_conversation_id"] = None
+
+    if not conversations:
+        st.sidebar.info("No conversations yet.")
+        return
+
+    for conv in conversations:
+        cid = conv["id"]
+        is_active = cid == active_conv
+        select_col, del_col = st.sidebar.columns([5, 1])
+        if select_col.button(
+            conv["title"],
+            key=f"select_conv_{cid}",
+            type="primary" if is_active else "secondary",
+            use_container_width=True,
+        ):
+            st.session_state["active_conversation_id"] = cid
+            st.rerun()
+        if del_col.button(
+            "",
+            icon=":material/delete:",
+            key=f"del_conv_{cid}",
+            help="Delete conversation",
+            use_container_width=True,
+        ):
+            try:
+                _api_request(
+                    "DELETE",
+                    f"/conversations/{cid}",
+                    api_url=api_url,
+                    token=token,
+                )
+                if active_conv == cid:
+                    st.session_state["active_conversation_id"] = None
+                st.rerun()
+            except Exception as exc:
+                st.sidebar.error(str(exc))
+
+
+def _render_account_popover(container: Any) -> None:
+    """Compact account & backend settings popover in the main page header."""
+    api_url, token, backend_ok = _ctx()
+    current_label = next(
+        (lbl for lbl, tok in USER_OPTIONS.items() if tok == token),
+        list(USER_OPTIONS.keys())[0],
+    )
+    with container.popover("Settings", icon=":material/settings:", use_container_width=True):
+        st.caption("Backend: ok" if backend_ok else f"Offline: {st.session_state.get('backend_error')}")
+        new_url = st.text_input("Backend API URL", value=api_url)
+        if new_url != api_url:
+            st.session_state["api_url"] = new_url
+            st.rerun()
+
+        labels = list(USER_OPTIONS.keys())
+        chosen_label = st.selectbox(
+            "User",
+            options=labels,
+            index=labels.index(current_label),
+        )
+        chosen_token = USER_OPTIONS[chosen_label]
+        if chosen_token != token:
+            st.session_state["active_user"] = chosen_token
+            st.session_state["active_conversation_id"] = None
+            st.session_state["selected_file"] = None
+            st.session_state["download_links"] = {}
+            st.rerun()
+
+
+def _render_chat_page() -> None:
+    api_url, token, backend_ok = _ctx()
+    title_col, scope_col, settings_col = st.columns([5, 3, 1.5], vertical_alignment="center")
+    title_col.title("Chat")
+    _render_account_popover(settings_col)
+
+    if not backend_ok:
+        st.warning("Backend API is unreachable. Open Settings in the top-right to check API URL.")
+        return
+
+    files: list[dict[str, Any]] = []
+    try:
+        files = _api_request("GET", "/files", api_url=api_url, token=token).get("files", [])
+    except Exception as exc:
+        st.error(f"Failed to load PDFs: {exc}")
+
+    file_options = [None] + [f["file_name"] for f in files]
+    current_file = st.session_state.get("selected_file")
+    if current_file not in file_options:
+        current_file = None
+        st.session_state["selected_file"] = None
+
+    file_labels = {
+        f["file_name"]: f"{f['original_name']} ({f['file_name']})" for f in files
+    }
+    selected_file = scope_col.selectbox(
+        "Target PDF",
+        options=file_options,
+        index=file_options.index(current_file),
+        label_visibility="collapsed",
+        format_func=lambda fn: (
+            "All uploaded PDFs" if fn is None else file_labels.get(fn, fn)
+        ),
+    )
+    st.session_state["selected_file"] = selected_file
+
+    active_conv_id = st.session_state.get("active_conversation_id")
+    scope_label = selected_file or "All uploaded PDFs"
+    conv_label = active_conv_id or "New conversation (created on first message)"
+    st.caption(f"Conversation: `{conv_label}` | PDF scope: `{scope_label}`")
+
+    messages: list[dict[str, Any]] = []
+    if active_conv_id:
+        try:
+            payload = _api_request(
+                "GET",
+                f"/conversations/{active_conv_id}/messages",
+                api_url=api_url,
+                token=token,
+            )
+            messages = payload.get("messages", [])
+        except Exception as exc:
+            st.error(f"Failed to load messages: {exc}")
+
+    for msg in messages:
+        with st.chat_message("user"):
+            st.write(msg["query"])
+        with st.chat_message("assistant"):
+            st.write(msg["response"])
+            _render_trace(msg)
+
+    prompt = st.chat_input("Ask a question about your PDFs or request an edit...")
+    if prompt:
+        with st.chat_message("user"):
+            st.write(prompt)
+        with st.chat_message("assistant"):
+            with st.spinner("Agents are working..."):
+                form_data: dict[str, str] = {"query": prompt}
+                if active_conv_id:
+                    form_data["conversation_id"] = active_conv_id
+                if selected_file:
+                    form_data["file_name"] = selected_file
+                try:
+                    reply = _api_request(
+                        "POST",
+                        "/chat",
+                        api_url=api_url,
+                        token=token,
+                        data=form_data,
+                    )
+                    st.session_state["active_conversation_id"] = reply["conversation_id"]
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Chat failed: {exc}")
+
+
+def _render_files_page() -> None:
+    api_url, token, backend_ok = _ctx()
+    title_col, settings_col = st.columns([8, 1.5], vertical_alignment="center")
+    title_col.title("Files & Upload")
+    _render_account_popover(settings_col)
+
+    if not backend_ok:
+        st.warning("Backend API is unreachable. Open Settings in the top-right to check API URL.")
+        return
+
+    st.subheader("Upload PDF")
+    uploader_nonce = st.session_state.setdefault("uploader_nonce", 0)
+    uploaded_pdf = st.file_uploader(
+        "Select a PDF document (max 10 MB)",
+        type=["pdf"],
+        key=f"pdf_uploader_{uploader_nonce}",
+    )
+
+    active_conv_id = st.session_state.get("active_conversation_id")
+    attach_conv = False
+    if active_conv_id:
+        attach_conv = st.checkbox(
+            f"Tag upload to active conversation ({active_conv_id[:8]})",
+            value=True,
+        )
+
+    if st.button(
+        "Upload to Knowledge Base",
+        type="primary",
+        disabled=uploaded_pdf is None,
+    ):
+        assert uploaded_pdf is not None
+        try:
+            data = (
+                {"conversation_id": active_conv_id}
+                if attach_conv and active_conv_id
+                else None
+            )
+            res = _api_request(
+                "POST",
+                "/files/upload",
+                api_url=api_url,
+                token=token,
+                data=data,
+                files={
+                    "file": (
+                        uploaded_pdf.name,
+                        uploaded_pdf.getvalue(),
+                        "application/pdf",
+                    )
+                },
+            )
+            st.session_state["uploader_nonce"] = uploader_nonce + 1
+            st.session_state["upload_notice"] = (
+                f"Uploaded {res['original_name']} as `{res['file_name']}` "
+                f"({res['chunks_stored']} chunks indexed)."
+            )
+            st.rerun()
+        except Exception as exc:
+            st.error(str(exc))
+
+    if notice := st.session_state.pop("upload_notice", None):
+        st.success(notice)
+
+    st.divider()
+    header_col, btn_col = st.columns([4, 1])
+    header_col.subheader("Uploaded Files")
+    if btn_col.button("Refresh", use_container_width=True):
+        st.rerun()
+
+    try:
+        files = _api_request("GET", "/files", api_url=api_url, token=token).get(
+            "files", []
+        )
+    except Exception as exc:
+        st.error(f"Failed to load files: {exc}")
+        return
+
+    if not files:
+        st.info("No PDFs uploaded yet.")
+        return
+
+    download_links = st.session_state.setdefault("download_links", {})
+    c_name, c_stored, c_conv, c_time, c_actions = st.columns([2.2, 2.5, 1.3, 1.8, 2.7])
+    c_name.markdown("**Original Name**")
+    c_stored.markdown("**Stored File Name**")
+    c_conv.markdown("**Conversation**")
+    c_time.markdown("**Uploaded At**")
+    c_actions.markdown("**Actions**")
+    st.divider()
+
+    for f in files:
+        fname = f["file_name"]
+        conv_id = f.get("conversation_id")
+        col1, col2, col3, col4, col5 = st.columns([2.2, 2.5, 1.3, 1.8, 2.7])
+        col1.write(f["original_name"])
+        col2.code(fname, language=None)
+        col3.write(conv_id[:8] if conv_id else "Global")
+        col4.write(str(f.get("uploaded_at", ""))[:19].replace("T", " "))
+
+        with col5:
+            b1, b2, b3 = st.columns(3)
+            if b1.button("Download", key=f"dl_{fname}", use_container_width=True):
+                try:
+                    dl = _api_request(
+                        "GET",
+                        f"/files/{fname}/download",
+                        api_url=api_url,
+                        token=token,
+                    )
+                    download_links[fname] = dl["download_url"]
+                except Exception as exc:
+                    st.error(str(exc))
+
+            if b2.button("Chat", key=f"chat_{fname}", use_container_width=True):
+                st.session_state["selected_file"] = fname
+                st.switch_page(st.session_state["_chat_page"])
+
+            if b3.button("Delete", key=f"del_{fname}", use_container_width=True):
+                try:
+                    _api_request(
+                        "DELETE",
+                        f"/files/{fname}",
+                        api_url=api_url,
+                        token=token,
+                    )
+                    download_links.pop(fname, None)
+                    if st.session_state.get("selected_file") == fname:
+                        st.session_state["selected_file"] = None
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc))
+
+            if fname in download_links:
+                st.link_button(
+                    "Open PDF",
+                    download_links[fname],
+                    use_container_width=True,
+                )
+
+
+def main() -> None:
+    st.set_page_config(page_title="Multi-Agent PDF Assistant", layout="wide")
+    _init_state()
+    _check_backend()
+
+    chat_page = st.Page(
+        _render_chat_page,
+        title="Chat",
+        icon=":material/chat:",
+        url_path="chat",
+        default=True,
+    )
+    files_page = st.Page(
+        _render_files_page,
+        title="Files & Upload",
+        icon=":material/folder_open:",
+        url_path="files",
+    )
+    st.session_state["_chat_page"] = chat_page
+
+    pg = st.navigation([chat_page, files_page], position="top")
+    _render_conversations_sidebar()
+    pg.run()
+
+
+if __name__ == "__main__":
+    main()
