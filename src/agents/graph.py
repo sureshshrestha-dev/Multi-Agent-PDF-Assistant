@@ -45,6 +45,8 @@ def _files_context(state: AgentState) -> str:
     parts: list[str] = []
     if active := state.get("file_name"):
         parts.append(f"Active file: {active}")
+    elif state.get("available_files"):
+        parts.append("Active file: All uploaded PDFs (search across all)")
     if available := state.get("available_files"):
         listed = ", ".join(
             f"{f['original_name']} ({f['file_name']})" for f in available
@@ -146,6 +148,18 @@ async def rag_agent(state: AgentState) -> dict:
 async def file_edit_agent(state: AgentState) -> dict:
     files_ctx = _files_context(state) or "Active file: None"
     trace: list[dict[str, Any]] = []
+
+    def _run_edit_pdf(**kwargs: Any) -> str:
+        try:
+            return edit_pdf(
+                current_user=state["current_user"],
+                default_pdf_name=state.get("file_name"),
+                **kwargs,
+            )
+        except ValueError as exc:
+            target = kwargs.get("pdf_name") or state.get("file_name") or "PDF"
+            return f"Edit failed for '{target}': {exc}"
+
     try:
         result = await agenerate(
             FILE_EDIT_PROMPT,
@@ -156,11 +170,7 @@ async def file_edit_agent(state: AgentState) -> dict:
                     list_pdfs,
                     current_user=state["current_user"],
                 ),
-                "edit_pdf": partial(
-                    edit_pdf,
-                    current_user=state["current_user"],
-                    default_pdf_name=state.get("file_name"),
-                ),
+                "edit_pdf": _run_edit_pdf,
             },
             tool_trace=trace,
         )
