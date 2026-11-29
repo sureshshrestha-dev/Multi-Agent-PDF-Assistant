@@ -17,8 +17,10 @@ from src.agents.prompt import (
 )
 from src.agents.tools import (
     EDIT_PDF_SCHEMA,
+    LIST_PDFS_SCHEMA,
     SEARCH_DATABASE_SCHEMA,
     edit_pdf,
+    list_pdfs,
     search_database,
 )
 from src.models.agent import TaskPlan
@@ -121,13 +123,17 @@ async def rag_agent(state: AgentState) -> dict:
         answer = await agenerate(
             RAG_PROMPT,
             user_prompt=prompt,
-            tools=[SEARCH_DATABASE_SCHEMA],
+            tools=[SEARCH_DATABASE_SCHEMA, LIST_PDFS_SCHEMA],
             tool_executor={
                 "search_database": partial(
                     search_database,
                     current_user=state["current_user"],
                     pdf_name=state.get("file_name"),
-                )
+                ),
+                "list_pdfs": partial(
+                    list_pdfs,
+                    current_user=state["current_user"],
+                ),
             },
             tool_trace=trace,
             thinking_budget=1024,
@@ -144,8 +150,18 @@ async def file_edit_agent(state: AgentState) -> dict:
         result = await agenerate(
             FILE_EDIT_PROMPT,
             user_prompt=f"{files_ctx}\n\nInstruction: {state['task_instruction']}",
-            tools=[EDIT_PDF_SCHEMA],
-            tool_executor={"edit_pdf": edit_pdf},
+            tools=[LIST_PDFS_SCHEMA, EDIT_PDF_SCHEMA],
+            tool_executor={
+                "list_pdfs": partial(
+                    list_pdfs,
+                    current_user=state["current_user"],
+                ),
+                "edit_pdf": partial(
+                    edit_pdf,
+                    current_user=state["current_user"],
+                    default_pdf_name=state.get("file_name"),
+                ),
+            },
             tool_trace=trace,
         )
     except Exception as exc:

@@ -45,6 +45,15 @@ def upload_bytes(data: bytes, key: str, content_type: str = "application/pdf") -
     return key
 
 
+def download_bytes(key: str) -> bytes:
+    response = _client().get_object(BUCKET, key)
+    try:
+        return response.read()
+    finally:
+        response.close()
+        response.release_conn()
+
+
 def get_presigned_url(key: str, expires_in: int = 3600) -> str:
     return _client().presigned_get_object(
         BUCKET,
