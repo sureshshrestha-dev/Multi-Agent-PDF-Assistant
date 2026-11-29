@@ -26,6 +26,7 @@ from src.agents.tools import (
 from src.models.agent import TaskPlan
 
 SYNTH = "synthesizer"
+MAX_AGENT_CALLS = 3
 
 
 class AgentState(TypedDict, total=False):
@@ -100,7 +101,7 @@ async def supervisor(state: AgentState) -> dict:
         history=state["messages"][:-1],
         schema=TaskPlan,
     )
-    tasks = [t.model_dump() for t in plan.tasks]
+    tasks = [t.model_dump() for t in plan.tasks][:MAX_AGENT_CALLS]
     return {
         "tasks": tasks,
         "steps": [
@@ -139,6 +140,7 @@ async def rag_agent(state: AgentState) -> dict:
             },
             tool_trace=trace,
             thinking_budget=1024,
+            max_tool_rounds=MAX_AGENT_CALLS,
         )
     except Exception as exc:
         answer = f"Search failed: {exc}"
@@ -173,6 +175,7 @@ async def file_edit_agent(state: AgentState) -> dict:
                 "edit_pdf": _run_edit_pdf,
             },
             tool_trace=trace,
+            max_tool_rounds=MAX_AGENT_CALLS,
         )
     except Exception as exc:
         result = f"Edit failed: {exc}"
@@ -198,7 +201,7 @@ async def synthesizer(state: AgentState) -> dict:
 def dispatch(state: AgentState):
     sends = [
         Send(t["agent"], {**state, "task_instruction": t["instruction"]})
-        for t in state.get("tasks", [])
+        for t in state.get("tasks", [])[:MAX_AGENT_CALLS]
     ]
     return sends or SYNTH
 

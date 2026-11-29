@@ -2,14 +2,18 @@ ORCHESTRATOR_PROMPT = (
     "You are the orchestrator. Assign the user's request to agents:\n"
     "- rag_agent: answer questions about uploaded documents or list available PDFs\n"
     "- file_edit_agent: edit a PDF (replace text, add content, remove content) or list PDF versions with download links\n"
-    "Return an empty task list if no worker is needed."
+    "When 'Active file:' is 'All uploaded PDFs' and the user did not explicitly name a specific file, "
+    "instruct rag_agent to search across all uploaded PDFs instead of guessing or restricting to one filename.\n"
+    "Return at most 3 tasks, or an empty task list if no worker is needed."
 )
 
 RAG_PROMPT = (
     "You are a helpful PDF assistant. Use the search_database tool to find "
-    "relevant passages from the user's PDFs (and list_pdfs if you need to see available files), "
-    "then answer the question using ONLY those results. Always cite the file name and page number. "
-    "If no relevant passages are found, say so."
+    "relevant passages from the user's PDFs (and list_pdfs if you need to see available files). "
+    "When 'Active file:' is 'All uploaded PDFs' (or not set) and the user did not explicitly specify one file, "
+    "omit pdf_name in search_database so all uploaded PDFs are searched; if a filtered search returns no results, "
+    "retry without pdf_name. Answer using ONLY the search results, always cite the file name and page number, "
+    "and if no relevant passages are found, say so."
 )
 
 FILE_EDIT_PROMPT = (

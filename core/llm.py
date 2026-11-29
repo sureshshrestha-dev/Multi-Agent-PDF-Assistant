@@ -358,7 +358,7 @@ def _generate_gemini(
     tool_executor: Optional[dict[str, Any]] = None,
     tool_trace: Optional[list[dict[str, Any]]] = None,
     thinking_budget: Optional[int] = None,
-    max_tool_rounds: int = 5,
+    max_tool_rounds: int = 3,
     model: Optional[str] = None,
 ) -> Any:
     client, model_name, contents, config, api_key = _prepare_gemini_request(
@@ -406,7 +406,7 @@ async def _agenerate_gemini(
     tool_executor: Optional[dict[str, Any]] = None,
     tool_trace: Optional[list[dict[str, Any]]] = None,
     thinking_budget: Optional[int] = None,
-    max_tool_rounds: int = 5,
+    max_tool_rounds: int = 3,
     model: Optional[str] = None,
 ) -> Any:
     client, model_name, contents, config, api_key = _prepare_gemini_request(
@@ -683,7 +683,7 @@ def _generate_groq(
     tools: Optional[list[dict]] = None,
     tool_executor: Optional[dict[str, Any]] = None,
     tool_trace: Optional[list[dict[str, Any]]] = None,
-    max_tool_rounds: int = 5,
+    max_tool_rounds: int = 3,
     model: Optional[str] = None,
 ) -> Any:
     api_key, base_url, base_messages, request_kwargs = _prepare_groq_request(
@@ -735,7 +735,7 @@ async def _agenerate_groq(
     tools: Optional[list[dict]] = None,
     tool_executor: Optional[dict[str, Any]] = None,
     tool_trace: Optional[list[dict[str, Any]]] = None,
-    max_tool_rounds: int = 5,
+    max_tool_rounds: int = 3,
     model: Optional[str] = None,
 ) -> Any:
     api_key, base_url, base_messages, request_kwargs = _prepare_groq_request(
@@ -788,7 +788,7 @@ def generate(
     tool_executor: Optional[dict[str, Any]] = None,
     tool_trace: Optional[list[dict[str, Any]]] = None,
     thinking_budget: Optional[int] = None,
-    max_tool_rounds: int = 5,
+    max_tool_rounds: int = 3,
     provider: Optional[str] = None,
     model: Optional[str] = None,
 ) -> Any:
@@ -843,7 +843,7 @@ async def agenerate(
     tool_executor: Optional[dict[str, Any]] = None,
     tool_trace: Optional[list[dict[str, Any]]] = None,
     thinking_budget: Optional[int] = None,
-    max_tool_rounds: int = 5,
+    max_tool_rounds: int = 3,
     provider: Optional[str] = None,
     model: Optional[str] = None,
 ) -> Any:
