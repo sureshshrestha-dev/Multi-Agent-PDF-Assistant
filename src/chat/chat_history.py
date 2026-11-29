@@ -10,7 +10,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from sqlalchemy.orm import Session, selectinload
 
 from core.user import UserDetail
-from src.models.db_models import Conversation, Message, MessageStep, User
+from src.models.db_models import Conversation, Message, MessageStep
 
 
 def _json_safe(value: Any) -> Any:
@@ -33,7 +33,6 @@ def create_conversation(
     current_user: UserDetail,
     title: Optional[str] = None,
 ) -> Conversation:
-    db.merge(User(**current_user.model_dump()))
     clean_title = (title or "").strip()[:256] or "New conversation"
     conv = Conversation(user_id=current_user.user_id, title=clean_title)
     db.add(conv)
@@ -107,7 +106,6 @@ def save_message(
     tool_calls: Optional[list[dict[str, Any]]] = None,
     steps: Optional[list[dict[str, Any]]] = None,
 ) -> Message:
-    db.merge(User(**current_user.model_dump()))
     conv = get_conversation(
         db, user_id=current_user.user_id, conversation_id=conversation_id
     )

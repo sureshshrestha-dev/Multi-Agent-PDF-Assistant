@@ -10,6 +10,7 @@ from core.minio import ensure_bucket
 import src.models.db_models  # noqa: F401  (register ORM tables)
 
 from src.KB.knowledgebase import router as kb_router
+from src.auth.auth import router as auth_router
 from src.chat.chat import router as chat_router
 
 
@@ -23,6 +24,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(lifespan=lifespan, max_body_size=12 * 1024 * 1024)
 
+app.include_router(auth_router)
 app.include_router(chat_router)
 app.include_router(kb_router)
 
